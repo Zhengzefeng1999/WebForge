@@ -1,0 +1,437 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Web.WebView2.Wpf;
+using WebForge.App.Services;
+using WebForge.App.ViewModels;
+
+namespace WebForge.App;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _viewModel;
+    private WebViewManager? _webViewManager;
+    private LocalApiServer? _apiServer;
+
+    private WebView2? _editorWebView;
+    private WebView2? _previewWebView;
+
+    private string _viewMode = "split";
+
+    // 持久化设置路径
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "WebForge", "settings.json");
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _viewModel = new MainViewModel();
+        DataContext = _viewModel;
+
+        _viewModel.Sidebar.FileSelected += OnFileSelected;
+        _viewModel.Sidebar.FileTreeUpdated += () => Dispatcher.Invoke(UpdateFileTreeVisibility);
+        _viewModel.Editor.OnContentChanged += OnPreviewContentChanged;
+
+        _viewModel.PropertyChanged += (s, e) =>
+        {
+            if (e.PropertyName == nameof(MainViewModel.WindowTitle))
+                Dispatcher.Invoke(() => Title = _viewModel.WindowTitle);
+        };
+
+        Loaded += OnLoaded;
+        Closing += OnClosing;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _viewModel.StatusText = "⏳ 正在加载编辑器...";
+        UpdateFileTreeVisibility();
+        ApplyViewMode("split");
+
+        _ = InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
+    {
+        try
+        {
+            await InitializeWebViewsAsync();
+            InitializeApiServer();
+
+            // 尝试自动打开上次的 Vault
+            var lastVault = LoadLastVaultPath();
+            if (!string.IsNullOrWhiteSpace(lastVault) && Directory.Exists(lastVault))
+            {
+                _viewModel.LoadVault(lastVault);
+                UpdateFileTreeVisibility();
+                _viewModel.StatusText = "✅ 就绪";
+            }
+            else
+            {
+                _viewModel.StatusText = "👋 欢迎 — Ctrl+O 打开文件夹或拖拽 HTML 文件到左侧";
+            }
+        }
+        catch (Exception ex)
+        {
+            _viewModel.StatusText = $"❌ 加载失败: {ex.Message}";
+        }
+    }
+
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        // 保存当前 Vault 路径
+        if (_viewModel.Vault != null)
+            SaveLastVaultPath(_viewModel.Vault.VaultPath);
+
+        _webViewManager?.Dispose();
+        _apiServer?.Dispose();
+        _viewModel.Git?.Dispose();
+    }
+
+    // ═══════ 持久化：记住上次 Vault ═══════
+
+    private static string? LoadLastVaultPath()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                var json = File.ReadAllText(SettingsPath);
+                var settings = JsonSerializer.Deserialize<AppSettings>(json);
+                return settings?.LastVaultPath;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static void SaveLastVaultPath(string path)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(SettingsPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var settings = new AppSettings { LastVaultPath = path };
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings));
+        }
+        catch { }
+    }
+
+    // ═══════ 标题栏 ═══════
+
+    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2) ToggleMaximize();
+        else if (e.ChangedButton == MouseButton.Left) DragMove();
+    }
+
+    private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void BtnMaximize_Click(object sender, RoutedEventArgs e) => ToggleMaximize();
+    private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void ToggleMaximize()
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+
+    // ═══════ Git 配置 ═══════
+
+    private void BtnGitConfig_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Vault == null)
+        {
+            MessageBox.Show("请先打开一个 Vault 文件夹（Ctrl+O），再配置 Git 同步。",
+                            "WebForge", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        new GitConfigWindow(_viewModel) { Owner = this }.ShowDialog();
+    }
+
+    // ═══════ 视图模式 ═══════
+
+    private void BtnSourceMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("source");
+    private void BtnSplitMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("split");
+    private void BtnPreviewMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("preview");
+
+    private void ApplyViewMode(string mode)
+    {
+        _viewMode = mode;
+        var totalWidth = EditorPreviewContainer.ActualWidth;
+        if (totalWidth <= 0) totalWidth = 800;
+
+        switch (mode)
+        {
+            case "source":
+                EditorCol.Width = new GridLength(1, GridUnitType.Star);
+                PreviewCol.Width = new GridLength(0);
+                EditorSplitter.Visibility = Visibility.Collapsed;
+                if (_previewWebView != null) _previewWebView.Visibility = Visibility.Collapsed;
+                if (_editorWebView != null) _editorWebView.Visibility = Visibility.Visible;
+                _viewModel.Editor.StatusText = "📝 源码";
+                break;
+            case "preview":
+                EditorCol.Width = new GridLength(0);
+                PreviewCol.Width = new GridLength(1, GridUnitType.Star);
+                EditorSplitter.Visibility = Visibility.Collapsed;
+                if (_editorWebView != null) _editorWebView.Visibility = Visibility.Collapsed;
+                if (_previewWebView != null) _previewWebView.Visibility = Visibility.Visible;
+                _viewModel.Editor.StatusText = "👁️ 预览";
+                break;
+            case "split":
+                EditorCol.Width = new GridLength(totalWidth / 2);
+                PreviewCol.Width = new GridLength(1, GridUnitType.Star);
+                EditorSplitter.Visibility = Visibility.Visible;
+                if (_editorWebView != null) _editorWebView.Visibility = Visibility.Visible;
+                if (_previewWebView != null) _previewWebView.Visibility = Visibility.Visible;
+                _viewModel.Editor.StatusText = "◧ 分屏";
+                break;
+        }
+    }
+
+    // ═══════ 文件树 ═══════
+
+    private void FileTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is VaultTreeNode node && !node.IsDirectory)
+            _viewModel.Sidebar.SelectedNode = node;
+    }
+
+    private void UpdateFileTreeVisibility()
+    {
+        var hasVault = _viewModel.Vault != null;
+        var hasFiles = _viewModel.Sidebar.RootNodes.Count > 0;
+        EmptyState.Visibility = (!hasVault || !hasFiles) ? Visibility.Visible : Visibility.Collapsed;
+        FileTree.Visibility = (hasVault && hasFiles) ? Visibility.Visible : Visibility.Collapsed;
+
+        // 更新空状态文字
+        if (hasVault && !hasFiles)
+        {
+            // Vault 打开了但没有文件 — 提示拖拽
+            EmptyState.Visibility = Visibility.Visible;
+            var hint = EmptyState.Child as StackPanel;
+            if (hint != null && hint.Children.Count >= 3)
+            {
+                (hint.Children[1] as TextBlock)!.Text = "Vault 还是空的";
+                (hint.Children[2] as TextBlock)!.Text = "把 HTML 文件拖到此处，或点击「新建」";
+            }
+        }
+    }
+
+    // ═══════ 拖拽导入 HTML ═══════
+
+    private void Sidebar_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+    }
+
+    private void Sidebar_Drop(object sender, DragEventArgs e)
+    {
+        if (_viewModel.Vault == null)
+        {
+            _viewModel.StatusText = "❌ 请先打开 Vault（Ctrl+O），再拖入文件";
+            return;
+        }
+
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+
+        var files = (string[])e.Data.GetData(DataFormats.FileDrop);
+        var imported = 0;
+
+        foreach (var filePath in files)
+        {
+            try
+            {
+                var ext = Path.GetExtension(filePath).ToLowerInvariant();
+                if (ext != ".html" && ext != ".htm") continue;
+
+                var fileName = Path.GetFileName(filePath);
+                var destPath = Path.Combine(_viewModel.Vault.VaultPath, fileName);
+
+                // 如果同名文件已存在，加序号
+                if (File.Exists(destPath))
+                {
+                    var nameNoExt = Path.GetFileNameWithoutExtension(fileName);
+                    var counter = 1;
+                    do
+                    {
+                        fileName = $"{nameNoExt}_{counter}{ext}";
+                        destPath = Path.Combine(_viewModel.Vault.VaultPath, fileName);
+                        counter++;
+                    } while (File.Exists(destPath));
+                }
+
+                File.Copy(filePath, destPath);
+                imported++;
+            }
+            catch { }
+        }
+
+        if (imported > 0)
+        {
+            _viewModel.RefreshFileTree();
+            UpdateFileTreeVisibility();
+            _viewModel.Git?.MarkDirty();
+            _viewModel.StatusText = $"📥 已导入 {imported} 个文件";
+        }
+    }
+
+    // ═══════ WebView2 ═══════
+
+    private async Task InitializeWebViewsAsync()
+    {
+        var monacoPath = Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory, "Resources", "monaco-editor");
+
+        _webViewManager = new WebViewManager();
+        _webViewManager.OnEditorContentChanged += content =>
+            Dispatcher.Invoke(() => _viewModel.Editor.OnEditorContentChanged(content));
+
+        CreateEditorWebView();
+        CreatePreviewWebView();
+
+        await _webViewManager.InitializeEditorAsync(_editorWebView!, monacoPath);
+        await _webViewManager.InitializePreviewAsync(_previewWebView!);
+    }
+
+    private void CreateEditorWebView()
+    {
+        _editorWebView = new WebView2 { Visibility = Visibility.Visible };
+        _editorWebView.CreationProperties = new CoreWebView2CreationProperties
+        {
+            UserDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WebForge", "WebView2Editor")
+        };
+        EditorPanel.Child = _editorWebView;
+    }
+
+    private void CreatePreviewWebView()
+    {
+        _previewWebView = new WebView2 { Visibility = Visibility.Visible };
+        _previewWebView.CreationProperties = new CoreWebView2CreationProperties
+        {
+            UserDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WebForge", "WebView2Preview")
+        };
+        PreviewPanel.Child = _previewWebView;
+    }
+
+    // ═══════ 事件处理 ═══════
+
+    private async void OnFileSelected(string relativePath)
+    {
+        _viewModel.OpenFile(relativePath);
+        UpdateFileTreeVisibility();
+        if (_webViewManager != null)
+            await _webViewManager.SetEditorContent(_viewModel.Editor.HtmlContent);
+    }
+
+    private void OnPreviewContentChanged(string html)
+    {
+        _webViewManager?.UpdatePreview(html);
+    }
+
+    // ═══════ API 服务 ═══════
+
+    private void InitializeApiServer()
+    {
+        _apiServer = new LocalApiServer(async (req) =>
+        {
+            return await Dispatcher.Invoke(async () =>
+            {
+                try
+                {
+                    if (_viewModel.Vault == null)
+                        return new SavePageResponse { Success = false, Error = "尚未打开 Vault" };
+
+                    var scraper = new WebForge.Core.Services.ScraperService();
+                    var scrapeResult = await scraper.ScrapeAsync(req.SourceUrl ?? "");
+
+                    var html = string.IsNullOrWhiteSpace(req.Html) ? scrapeResult.Html : req.Html;
+                    var title = string.IsNullOrWhiteSpace(req.Title) ? scrapeResult.Title : req.Title;
+
+                    var meta = new WebForge.Core.Models.HtmlDocumentMeta
+                    {
+                        Title = title,
+                        SourceUrl = req.SourceUrl,
+                        Tags = req.Tags ?? [],
+                        Description = req.Description ?? "",
+                    };
+
+                    var safeName = SanitizeFileName(title);
+                    var path = $"{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.html";
+
+                    _viewModel.Vault.CreateHtml(path, html, meta);
+                    _viewModel.RefreshFileTree();
+                    UpdateFileTreeVisibility();
+                    _viewModel.Git?.MarkDirty();
+
+                    return new SavePageResponse { Success = true, Path = path };
+                }
+                catch (Exception ex)
+                {
+                    return new SavePageResponse { Success = false, Error = ex.Message };
+                }
+            });
+        });
+
+        _apiServer.Start();
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var safe = new string(name.Where(c => !invalid.Contains(c)).ToArray());
+        return string.IsNullOrWhiteSpace(safe) ? "untitled" : safe.Trim()[..Math.Min(safe.Trim().Length, 80)];
+    }
+}
+
+// ═══════ 持久化模型 ═══════
+
+internal class AppSettings
+{
+    public string? LastVaultPath { get; set; }
+}
+
+// ═══════ 值转换器 ═══════
+
+public class BoolToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is true ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => value is Visibility v && v == Visibility.Visible;
+}
+
+public class ColorToBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (value is string hex && !string.IsNullOrWhiteSpace(hex))
+        {
+            try { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
+            catch { }
+        }
+        return new SolidColorBrush(Color.FromRgb(0x76, 0x9f, 0xf0));
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}

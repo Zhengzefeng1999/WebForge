@@ -1,0 +1,48 @@
+# ═══════════════════════════════
+# WebForge — .gitignore
+# ═══════════════════════════════
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.vs/
+*.DotSettings.user
+.vscode/
+
+# NuGet
+*.nupkg
+
+# Monaco Editor（单独下载，不纳入仓库）
+src/WebForge.App/Resources/monaco-editor/
+
+# 发布输出
+publish/
+
+# 运行时生成
+*.log
+*.etl
+*.dmp
+
+# 操作系统
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# WebForge Vault 配置（含加密 token，绝对不能上传）
+.webforge/
+
+# 本地敏感文件（token 等）
+github_Token.txt
+
+# Vault 数据目录
+htmls/
+
+# 临时文件
+*.tmp
+*.temp
+~$*
+
+# WebView2 用户数据（运行时生成）
+*.WebView2/

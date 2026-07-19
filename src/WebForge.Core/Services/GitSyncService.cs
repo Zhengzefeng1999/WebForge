@@ -1,0 +1,332 @@
+using System.Security.Cryptography;
+using System.Text;
+using LibGit2Sharp;
+using WebForge.Core.Models;
+
+namespace WebForge.Core.Services;
+
+/// <summary>
+/// Git 操作封装。依赖 libgit2sharp，无需安装 Git CLI。
+/// 
+/// GitHub 个人访问令牌 (PAT) 使用 Windows DPAPI 加密存储。
+/// 仅存储在当前用户上下文中，不可跨用户访问。
+/// </summary>
+public class GitSyncService : IDisposable
+{
+    private readonly string _repoPath;
+    private readonly string _tokenPath;
+    private string? _cachedToken;
+    private bool _disposed;
+
+    // 自动提交定时器相关
+    private Timer? _autoCommitTimer;
+    private readonly object _commitLock = new();
+    private bool _pendingCommit;
+
+    public string? RemoteUrl { get; private set; }
+    public string Branch { get; private set; } = "main";
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(RemoteUrl) && !string.IsNullOrWhiteSpace(_cachedToken);
+
+    public GitSyncService(string repoPath)
+    {
+        _repoPath = repoPath;
+        _tokenPath = Path.Combine(repoPath, ".webforge", ".git-credentials");
+    }
+
+    // ═══════ 初始化 ═══════
+
+    /// <summary>
+    /// 初始化 Git 仓库并关联远程。
+    /// </summary>
+    public async Task<SyncResult> InitializeAsync(string remoteUrl, string token, string branch = "main")
+    {
+        RemoteUrl = remoteUrl;
+        Branch = branch;
+        SaveToken(token);
+
+        try
+        {
+            // 如果还不是 Git 仓库，初始化
+            if (!Repository.IsValid(_repoPath))
+            {
+                Repository.Init(_repoPath);
+
+                // 创建 .gitignore
+                var gitignore = Path.Combine(_repoPath, ".gitignore");
+                if (!File.Exists(gitignore))
+                {
+                    await File.WriteAllTextAsync(gitignore,
+                        "# WebForge\n" +
+                        ".webforge/thumbnails/\n" +
+                        ".webforge/search.idx\n" +
+                        ".webforge/.git-credentials\n", Encoding.UTF8);
+                }
+            }
+
+            using var repo = new Repository(_repoPath);
+
+            // 配置远程
+            var remote = repo.Network.Remotes["origin"];
+            if (remote == null)
+            {
+                repo.Network.Remotes.Add("origin", remoteUrl);
+            }
+            else if (remote.Url != remoteUrl)
+            {
+                repo.Network.Remotes.Update("origin", r => r.Url = remoteUrl);
+            }
+
+            return new SyncResult { Success = true, Message = "Git 仓库初始化完成" };
+        }
+        catch (Exception ex)
+        {
+            return new SyncResult { Success = false, Message = $"初始化失败: {ex.Message}" };
+        }
+    }
+
+    // ═══════ 自动提交 ═══════
+
+    /// <summary>
+    /// 启动自动提交定时器。
+    /// </summary>
+    public void StartAutoCommit(int delaySeconds = 5)
+    {
+        StopAutoCommit();
+        _autoCommitTimer = new Timer(_ => OnAutoCommitTick(), null, TimeSpan.FromSeconds(delaySeconds), TimeSpan.FromSeconds(delaySeconds));
+    }
+
+    public void StopAutoCommit()
+    {
+        _autoCommitTimer?.Dispose();
+        _autoCommitTimer = null;
+    }
+
+    /// <summary>
+    /// 标记有未提交变更。
+    /// </summary>
+    public void MarkDirty()
+    {
+        _pendingCommit = true;
+    }
+
+    private void OnAutoCommitTick()
+    {
+        if (!_pendingCommit) return;
+        lock (_commitLock)
+        {
+            if (!_pendingCommit) return;
+            _pendingCommit = false;
+
+            try
+            {
+                var result = Commit("自动提交: 文件更新");
+                System.Diagnostics.Debug.WriteLine($"[WebForge] Auto-commit: {result.Message}");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[WebForge] Auto-commit failed: {ex.Message}");
+            }
+        }
+    }
+
+    // ═══════ Git 操作 ═══════
+
+    public SyncResult Commit(string message)
+    {
+        try
+        {
+            using var repo = new Repository(_repoPath);
+
+            // Stage 所有变更
+            Commands.Stage(repo, "*");
+
+            var status = repo.RetrieveStatus();
+            if (!status.IsDirty) return new SyncResult { Success = true, Message = "没有需要提交的变更" };
+
+            var author = new Signature("WebForge", "webforge@local", DateTimeOffset.Now);
+            repo.Commit(message, author, author);
+
+            return new SyncResult { Success = true, Message = "提交成功" };
+        }
+        catch (Exception ex)
+        {
+            return new SyncResult { Success = false, Message = $"提交失败: {ex.Message}" };
+        }
+    }
+
+    public async Task<SyncResult> PushAsync()
+    {
+        if (!IsConfigured)
+            return new SyncResult { Success = false, Message = "Git 尚未配置，请先关联 GitHub 仓库" };
+
+        return await Task.Run(() =>
+        {
+            try
+            {
+                using var repo = new Repository(_repoPath);
+                var remote = repo.Network.Remotes["origin"];
+                if (remote == null)
+                    return new SyncResult { Success = false, Message = "未找到远程仓库 origin" };
+
+                // 确保至少有一个 commit
+                EnsureInitialCommit(repo);
+
+                // 获取实际分支名（可能是 main 或 master）
+                var actualBranch = repo.Head.FriendlyName ?? Branch;
+
+                var pushOptions = new PushOptions
+                {
+                    CredentialsProvider = (_, _, _) =>
+                        new UsernamePasswordCredentials { Username = "token", Password = _cachedToken },
+                    CertificateCheck = (cert, valid, host) => true
+                };
+
+                // 推送当前分支，匹配远程分支名
+                var refSpec = $"+refs/heads/{actualBranch}:refs/heads/{Branch}";
+                repo.Network.Push(remote, refSpec, pushOptions);
+
+                return new SyncResult { Success = true, Message = "Push 成功" };
+            }
+            catch (Exception ex)
+            {
+                return new SyncResult { Success = false, Message = $"Push 失败: {ex.Message}" };
+            }
+        });
+    }
+
+    /// <summary>
+    /// 确保仓库至少有一个 commit（没有 commit 的话 Push 会失败）。
+    /// </summary>
+    private void EnsureInitialCommit(Repository repo)
+    {
+        if (repo.Head.Commits.Any()) return; // 已有 commit
+
+        // 创建初始 commit
+        var signature = new Signature("WebForge", "webforge@local", DateTimeOffset.Now);
+        
+        // 确保 .gitignore 存在
+        var gitignore = Path.Combine(_repoPath, ".gitignore");
+        if (!File.Exists(gitignore))
+        {
+            File.WriteAllText(gitignore,
+                "# WebForge\n" +
+                ".webforge/thumbnails/\n" +
+                ".webforge/search.idx\n" +
+                ".webforge/.git-credentials\n");
+        }
+
+        // Stage 并提交
+        Commands.Stage(repo, "*");
+        repo.Commit("🎉 Initial commit by WebForge", signature, signature);
+    }
+
+    public async Task<SyncResult> PullAsync()
+    {
+        if (!IsConfigured)
+            return new SyncResult { Success = false, Message = "Git 尚未配置" };
+
+        return await Task.Run(() =>
+        {
+            try
+            {
+                using var repo = new Repository(_repoPath);
+                var remote = repo.Network.Remotes["origin"];
+                if (remote == null)
+                    return new SyncResult { Success = false, Message = "未找到远程仓库 origin" };
+
+                var fetchOptions = new FetchOptions
+                {
+                    CredentialsProvider = (_, _, _) =>
+                        new UsernamePasswordCredentials { Username = "token", Password = _cachedToken },
+                    CertificateCheck = (cert, valid, host) => true
+                };
+
+                // Step 1: Fetch 远程分支
+                var refSpec = $"+refs/heads/{Branch}:refs/remotes/origin/{Branch}";
+                repo.Network.Fetch(remote.Name, new[] { refSpec }, fetchOptions);
+
+                // Step 2: 获取 fetch 后的远程分支 tip
+                var remoteRef = repo.Refs[$"refs/remotes/origin/{Branch}"];
+                if (remoteRef == null)
+                    return new SyncResult { Success = false, Message = $"远程分支 {Branch} 不存在" };
+
+                var remoteTip = repo.Lookup<Commit>(remoteRef.TargetIdentifier);
+                if (remoteTip == null)
+                    return new SyncResult { Success = false, Message = "无法解析远程提交" };
+
+                // Step 3: 合并远程分支到当前分支
+                var signature = new Signature("WebForge", "webforge@local", DateTimeOffset.Now);
+                var result = repo.Merge(remoteTip, signature, new MergeOptions
+                {
+                    FastForwardStrategy = FastForwardStrategy.Default
+                });
+
+                return result.Status switch
+                {
+                    MergeStatus.UpToDate => new SyncResult { Success = true, Message = "已是最新" },
+                    MergeStatus.FastForward => new SyncResult { Success = true, Message = "已拉取更新" },
+                    MergeStatus.NonFastForward => new SyncResult { Success = true, Message = "已合并远程更新" },
+                    MergeStatus.Conflicts => new SyncResult { Success = false, Message = "存在冲突，请手动解决" },
+                    _ => new SyncResult { Success = true, Message = $"Pull 完成: {result.Status}" }
+                };
+            }
+            catch (Exception ex)
+            {
+                return new SyncResult { Success = false, Message = $"Pull 失败: {ex.Message}" };
+            }
+        });
+    }
+
+    // ═══════ Token 管理 ═══════
+
+    public string? LoadToken()
+    {
+        if (_cachedToken != null) return _cachedToken;
+        if (!File.Exists(_tokenPath)) return null;
+
+        try
+        {
+            var encrypted = File.ReadAllBytes(_tokenPath);
+            var decrypted = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            _cachedToken = Encoding.UTF8.GetString(decrypted);
+            return _cachedToken;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void SaveToken(string token)
+    {
+        _cachedToken = token;
+        var plain = Encoding.UTF8.GetBytes(token);
+        var encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
+        var dir = Path.GetDirectoryName(_tokenPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllBytes(_tokenPath, encrypted);
+    }
+
+    public void ClearToken()
+    {
+        _cachedToken = null;
+        if (File.Exists(_tokenPath)) File.Delete(_tokenPath);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        StopAutoCommit();
+        _autoCommitTimer?.Dispose();
+    }
+}
+
+/// <summary>
+/// Git 操作结果。
+/// </summary>
+public record SyncResult
+{
+    public bool Success { get; init; }
+    public string Message { get; init; } = "";
+}

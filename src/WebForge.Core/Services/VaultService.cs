@@ -1,0 +1,223 @@
+using System.Collections.Concurrent;
+using System.Text;
+using WebForge.Core.Models;
+
+namespace WebForge.Core.Services;
+
+/// <summary>
+/// Vault 文件夹管理：包含文件 CRUD、监听变更、批量扫描。
+/// 所有 HTML 文件操作都经由此服务，保证元数据一致性。
+/// </summary>
+public class VaultService
+{
+    private readonly string _vaultPath;
+    private readonly string _configDir;
+    private readonly string _configPath;
+    private VaultConfig _config = new();
+
+    public string VaultPath => _vaultPath;
+    public VaultConfig Config => _config;
+
+    public VaultService(string vaultPath)
+    {
+        _vaultPath = Path.GetFullPath(vaultPath);
+        _configDir = Path.Combine(_vaultPath, VaultConfig.ConfigDirName);
+        _configPath = Path.Combine(_configDir, VaultConfig.ConfigFileName);
+    }
+
+    // ═══════ 初始化 ═══════
+
+    public void Initialize()
+    {
+        Directory.CreateDirectory(_vaultPath);
+        Directory.CreateDirectory(_configDir);
+        Directory.CreateDirectory(Path.Combine(_vaultPath, "_templates"));
+
+        LoadConfig();
+    }
+
+    public void LoadConfig()
+    {
+        if (File.Exists(_configPath))
+        {
+            var json = File.ReadAllText(_configPath, Encoding.UTF8);
+            _config = System.Text.Json.JsonSerializer.Deserialize<VaultConfig>(json) ?? new VaultConfig();
+        }
+        else
+        {
+            _config = new VaultConfig();
+            SaveConfig();
+        }
+    }
+
+    public void SaveConfig()
+    {
+        Directory.CreateDirectory(_configDir);
+        var json = System.Text.Json.JsonSerializer.Serialize(_config, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(_configPath, json, Encoding.UTF8);
+    }
+
+    // ═══════ 文件 CRUD ═══════
+
+    /// <summary>
+    /// 列出 Vault 中所有 HTML 文件及其元数据。
+    /// </summary>
+    public List<VaultFileInfo> ListFiles()
+    {
+        var files = new List<VaultFileInfo>();
+        if (!Directory.Exists(_vaultPath)) return files;
+
+        foreach (var filePath in Directory.EnumerateFiles(_vaultPath, "*.html", SearchOption.AllDirectories))
+        {
+            var relativePath = Path.GetRelativePath(_vaultPath, filePath);
+            
+            // 跳过 .webforge 目录
+            if (relativePath.StartsWith(VaultConfig.ConfigDirName + Path.DirectorySeparatorChar))
+                continue;
+
+            var fileInfo = new FileInfo(filePath);
+            var meta = ReadMeta(filePath);
+
+            files.Add(new VaultFileInfo
+            {
+                RelativePath = relativePath,
+                FileName = Path.GetFileName(filePath),
+                IsDirectory = false,
+                Title = meta?.Title ?? Path.GetFileNameWithoutExtension(filePath),
+                Tags = meta?.Tags ?? [],
+                Pinned = meta?.Pinned ?? false,
+                LastModified = fileInfo.LastWriteTimeUtc,
+            });
+        }
+
+        return files.OrderBy(f => f.RelativePath).ToList();
+    }
+
+    /// <summary>
+    /// 读取 HTML 文件的元数据（不加载完整 DOM，仅读头部注释）。
+    /// </summary>
+    public HtmlDocumentMeta? ReadMeta(string filePath)
+    {
+        if (!File.Exists(filePath)) return null;
+        // 只读前 4KB 就够拿到元数据注释了
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var buffer = new byte[4096];
+        var bytesRead = fs.Read(buffer, 0, buffer.Length);
+        var head = Encoding.UTF8.GetString(buffer, 0, bytesRead);
+        return MetaExtractor.Extract(head);
+    }
+
+    /// <summary>
+    /// 读取完整 HTML 内容。
+    /// </summary>
+    public string ReadHtml(string relativePath)
+    {
+        var fullPath = GetFullPath(relativePath);
+        return File.ReadAllText(fullPath, Encoding.UTF8);
+    }
+
+    /// <summary>
+    /// 保存 HTML 内容（自动更新元数据的 modified 时间戳）。
+    /// </summary>
+    public void SaveHtml(string relativePath, string html, HtmlDocumentMeta? meta = null)
+    {
+        var fullPath = GetFullPath(relativePath);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        // 如果提供了元数据且内容中无元数据，嵌入之
+        if (meta != null)
+        {
+            meta.Modified = DateTime.UtcNow;
+            html = MetaExtractor.Embed(html, meta);
+        }
+        else
+        {
+            // 尝试更新现有元数据的 modified
+            var existing = MetaExtractor.Extract(html);
+            if (existing != null)
+            {
+                existing.Modified = DateTime.UtcNow;
+                html = MetaExtractor.Embed(html, existing);
+            }
+        }
+
+        File.WriteAllText(fullPath, html, Encoding.UTF8);
+    }
+
+    /// <summary>
+    /// 创建新 HTML 文件。
+    /// </summary>
+    public string CreateHtml(string relativePath, string html, HtmlDocumentMeta meta)
+    {
+        meta.Created = DateTime.UtcNow;
+        meta.Modified = meta.Created;
+        html = MetaExtractor.Embed(html, meta);
+        SaveHtml(relativePath, html);
+        return relativePath;
+    }
+
+    /// <summary>
+    /// 删除文件。
+    /// </summary>
+    public void DeleteFile(string relativePath)
+    {
+        var fullPath = GetFullPath(relativePath);
+        if (File.Exists(fullPath))
+            File.Delete(fullPath);
+    }
+
+    /// <summary>
+    /// 重命名/移动文件。
+    /// </summary>
+    public void MoveFile(string fromRelativePath, string toRelativePath)
+    {
+        var from = GetFullPath(fromRelativePath);
+        var to = GetFullPath(toRelativePath);
+        var dir = Path.GetDirectoryName(to);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.Move(from, to);
+    }
+
+    /// <summary>
+    /// 检查文件是否存在。
+    /// </summary>
+    public bool FileExists(string relativePath)
+        => File.Exists(GetFullPath(relativePath));
+
+    /// <summary>
+    /// 获取完整绝对路径。
+    /// </summary>
+    public string GetFullPath(string relativePath)
+    {
+        var full = Path.Combine(_vaultPath, relativePath);
+        return Path.GetFullPath(full);
+    }
+
+    /// <summary>
+    /// 确保路径不越出 Vault。
+    /// </summary>
+    public bool IsPathSafe(string relativePath)
+    {
+        var full = Path.GetFullPath(Path.Combine(_vaultPath, relativePath));
+        var vaultFull = Path.GetFullPath(_vaultPath);
+        return full.StartsWith(vaultFull + Path.DirectorySeparatorChar)
+            || full == vaultFull;
+    }
+
+    // ═══════ 搜索 ═══════
+
+    /// <summary>
+    /// 简易全文搜索：在文件名、标题、标签、描述中匹配。
+    /// 不依赖 Lucene，适合几千个文件规模。
+    /// </summary>
+    public List<VaultFileInfo> Search(string query)
+    {
+        var lower = query.ToLowerInvariant();
+        return ListFiles().Where(f =>
+            f.FileName.Contains(lower, StringComparison.OrdinalIgnoreCase) ||
+            (f.Title?.Contains(lower, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            f.Tags.Any(t => t.Contains(lower, StringComparison.OrdinalIgnoreCase))
+        ).ToList();
+    }
+}
