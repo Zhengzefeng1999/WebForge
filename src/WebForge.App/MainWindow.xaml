@@ -84,11 +84,9 @@
                         <Separator />
 
                         <!-- 视图模式 -->
-                        <Button x:Name="BtnSourceMode" Click="BtnSourceMode_Click" ToolTip="仅显示源码编辑器" Margin="4,0,1,0"
+                        <Button x:Name="BtnSourceMode" Click="CycleSource" ToolTip="切换源码面板" Margin="4,0,1,0"
                                 Style="{StaticResource ToolBarButtonStyle}">源码</Button>
-                        <Button x:Name="BtnSplitMode" Click="BtnSplitMode_Click" ToolTip="源码 + 预览左右分屏" Margin="1,0,1,0"
-                                Style="{StaticResource ToolBarButtonStyle}">◧ 分屏</Button>
-                        <Button x:Name="BtnPreviewMode" Click="BtnPreviewMode_Click" ToolTip="仅显示 HTML 预览" Margin="1,0,8,0"
+                        <Button x:Name="BtnPreviewMode" Click="CyclePreview" ToolTip="切换预览面板" Margin="1,0,8,0"
                                 Style="{StaticResource ToolBarButtonStyle}">👁 预览</Button>
 
                         <Separator />

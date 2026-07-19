@@ -21,7 +21,7 @@ public partial class MainWindow : Window
     private WebView2? _editorWebView;
     private WebView2? _previewWebView;
 
-    private string _viewMode = "split";
+    private string _viewMode = "preview";
 
     // 持久化设置路径
     private static readonly string SettingsPath = Path.Combine(
@@ -53,7 +53,7 @@ public partial class MainWindow : Window
     {
         _viewModel.StatusText = "⏳ 正在加载编辑器...";
         UpdateFileTreeVisibility();
-        ApplyViewMode("split");
+        ApplyViewMode("preview");
 
         _ = InitializeAsync();
     }
@@ -296,9 +296,35 @@ public partial class MainWindow : Window
 
     // ═══════ 视图模式 ═══════
 
-    private void BtnSourceMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("source");
-    private void BtnSplitMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("split");
-    private void BtnPreviewMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("preview");
+    /// <summary>
+    /// 源码按钮：preview → split → source → preview（循环）
+    /// </summary>
+    private void CycleSource(object sender, RoutedEventArgs e)
+    {
+        _viewMode = _viewMode switch
+        {
+            "preview" => "split",   // 从纯预览 → 分屏
+            "split" => "source",    // 从分屏 → 纯源码
+            "source" => "preview",  // 从纯源码 → 纯预览
+            _ => "split"
+        };
+        ApplyViewMode(_viewMode);
+    }
+
+    /// <summary>
+    /// 预览按钮：source → split → preview → source（循环）
+    /// </summary>
+    private void CyclePreview(object sender, RoutedEventArgs e)
+    {
+        _viewMode = _viewMode switch
+        {
+            "source" => "split",    // 从纯源码 → 分屏
+            "split" => "preview",   // 从分屏 → 纯预览
+            "preview" => "source",  // 从纯预览 → 纯源码
+            _ => "split"
+        };
+        ApplyViewMode(_viewMode);
+    }
 
     private void ApplyViewMode(string mode)
     {
