@@ -190,6 +190,11 @@
                         <TreeView x:Name="FileTree"
                                   ItemsSource="{Binding Sidebar.RootNodes}"
                                   SelectedItemChanged="FileTree_SelectedItemChanged"
+                                  AllowDrop="True"
+                                  DragOver="FileTree_DragOver"
+                                  Drop="FileTree_Drop"
+                                  PreviewMouseLeftButtonDown="FileTree_PreviewMouseLeftButtonDown"
+                                  PreviewMouseMove="FileTree_PreviewMouseMove"
                                   Background="Transparent" BorderThickness="0"
                                   Margin="4,0" Visibility="Collapsed">
                             <TreeView.ContextMenu>

@@ -294,6 +294,139 @@ public partial class MainWindow : Window
         }
     }
 
+    // ═══════ 侧边栏内部拖拽（移动文件到文件夹） ═══════
+
+    private Point _dragStartPoint;
+    private VaultTreeNode? _draggedNode;
+
+    private void FileTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragStartPoint = e.GetPosition(null);
+        _draggedNode = null;
+    }
+
+    private void FileTree_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+
+        var currentPos = e.GetPosition(null);
+        var diff = _dragStartPoint - currentPos;
+
+        // 只有移动足够距离才算拖拽（避免误触）
+        if (Math.Abs(diff.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(diff.Y) < SystemParameters.MinimumVerticalDragDistance)
+            return;
+
+        // 找到被拖拽的 TreeViewItem
+        var hitElement = e.OriginalSource as DependencyObject;
+        VaultTreeNode? draggedNode = null;
+        while (hitElement != null)
+        {
+            if (hitElement is TreeViewItem tvi && tvi.DataContext is VaultTreeNode node)
+            {
+                draggedNode = node;
+                break;
+            }
+            hitElement = VisualTreeHelper.GetParent(hitElement);
+        }
+
+        if (draggedNode == null) return;
+
+        _draggedNode = draggedNode;
+        var data = new DataObject("WebForgeFile", draggedNode);
+        DragDrop.DoDragDrop(FileTree, data, DragDropEffects.Move);
+        _draggedNode = null;
+    }
+
+    private void FileTree_DragOver(object sender, DragEventArgs e)
+    {
+        // 内部拖拽（移动文件）
+        if (e.Data.GetDataPresent("WebForgeFile"))
+        {
+            // 找到鼠标悬停的目标节点
+            var targetNode = GetTargetNode(e.OriginalSource as DependencyObject);
+            if (targetNode != null && targetNode.IsDirectory && targetNode != _draggedNode)
+            {
+                e.Effects = DragDropEffects.Move;
+            }
+            else
+            {
+                e.Effects = DragDropEffects.None;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // 外部拖拽（导入文件）
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+        }
+    }
+
+    private void FileTree_Drop(object sender, DragEventArgs e)
+    {
+        // 内部拖拽：移动文件到目标文件夹
+        if (e.Data.GetDataPresent("WebForgeFile"))
+        {
+            var draggedNode = e.Data.GetData("WebForgeFile") as VaultTreeNode;
+            if (draggedNode == null || _viewModel.Vault == null) return;
+
+            var targetNode = GetTargetNode(e.OriginalSource as DependencyObject);
+            if (targetNode == null || !targetNode.IsDirectory || targetNode == draggedNode) return;
+
+            try
+            {
+                var fileName = Path.GetFileName(draggedNode.RelativePath);
+                var newRelativePath = targetNode.RelativePath + "/" + fileName;
+
+                if (draggedNode.IsDirectory)
+                {
+                    // 移动整个文件夹
+                    var oldFull = _viewModel.Vault.GetFullPath(draggedNode.RelativePath);
+                    var newFull = _viewModel.Vault.GetFullPath(newRelativePath);
+                    if (Directory.Exists(oldFull) && !Directory.Exists(newFull))
+                    {
+                        Directory.Move(oldFull, newFull);
+                    }
+                }
+                else
+                {
+                    // 移动单个文件
+                    _viewModel.Vault.MoveFile(draggedNode.RelativePath, newRelativePath);
+                }
+
+                _viewModel.RefreshFileTree();
+                UpdateFileTreeVisibility();
+                _viewModel.Git?.MarkDirty();
+                _viewModel.StatusText = $"📦 已移动 → {targetNode.Name}";
+            }
+            catch (Exception ex)
+            {
+                _viewModel.StatusText = $"❌ 移动失败: {ex.Message}";
+            }
+            return;
+        }
+
+        // 外部拖拽：导入文件 → 委托给原来的处理
+        Sidebar_Drop(sender, e);
+    }
+
+    /// <summary>
+    /// 从鼠标位置找到 TreeView 目标节点。
+    /// </summary>
+    private static VaultTreeNode? GetTargetNode(DependencyObject? element)
+    {
+        while (element != null)
+        {
+            if (element is TreeViewItem tvi && tvi.DataContext is VaultTreeNode node)
+                return node;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return null;
+    }
+
     // ═══════ 视图模式 ═══════
 
     /// <summary>
@@ -397,6 +530,14 @@ public partial class MainWindow : Window
 
     private void Sidebar_DragOver(object sender, DragEventArgs e)
     {
+        // 只处理外部文件拖入，内部拖拽由 TreeView 处理
+        if (e.Data.GetDataPresent("WebForgeFile"))
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
         if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.Copy;
