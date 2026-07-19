@@ -329,12 +329,11 @@ public partial class MainWindow : Window
     private void ApplyViewMode(string mode)
     {
         _viewMode = mode;
-        var totalWidth = EditorPreviewContainer.ActualWidth;
-        if (totalWidth <= 0) totalWidth = 800;
 
         switch (mode)
         {
             case "source":
+                // 编辑器占满，预览隐藏
                 EditorCol.Width = new GridLength(1, GridUnitType.Star);
                 PreviewCol.Width = new GridLength(0);
                 EditorSplitter.Visibility = Visibility.Collapsed;
@@ -342,7 +341,9 @@ public partial class MainWindow : Window
                 if (_editorWebView != null) _editorWebView.Visibility = Visibility.Visible;
                 _viewModel.Editor.StatusText = "📝 源码";
                 break;
+
             case "preview":
+                // 预览占满，编辑器隐藏
                 EditorCol.Width = new GridLength(0);
                 PreviewCol.Width = new GridLength(1, GridUnitType.Star);
                 EditorSplitter.Visibility = Visibility.Collapsed;
@@ -350,8 +351,10 @@ public partial class MainWindow : Window
                 if (_previewWebView != null) _previewWebView.Visibility = Visibility.Visible;
                 _viewModel.Editor.StatusText = "👁️ 预览";
                 break;
+
             case "split":
-                EditorCol.Width = new GridLength(totalWidth / 2);
+                // 左右各一半，用 Star 等分
+                EditorCol.Width = new GridLength(1, GridUnitType.Star);
                 PreviewCol.Width = new GridLength(1, GridUnitType.Star);
                 EditorSplitter.Visibility = Visibility.Visible;
                 if (_editorWebView != null) _editorWebView.Visibility = Visibility.Visible;
@@ -416,8 +419,22 @@ public partial class MainWindow : Window
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
 
         var files = (string[])e.Data.GetData(DataFormats.FileDrop);
-        var imported = 0;
 
+        // 判断拖到了哪个文件夹节点
+        var targetRelativePath = ""; // 默认 Vault 根目录
+        var hitElement = e.OriginalSource as DependencyObject;
+        while (hitElement != null)
+        {
+            if (hitElement is TreeViewItem tvi && tvi.DataContext is VaultTreeNode node)
+            {
+                targetRelativePath = node.IsDirectory ? node.RelativePath
+                    : Path.GetDirectoryName(node.RelativePath)?.Replace('\\', '/') ?? "";
+                break;
+            }
+            hitElement = VisualTreeHelper.GetParent(hitElement);
+        }
+
+        var imported = 0;
         foreach (var filePath in files)
         {
             try
@@ -426,9 +443,13 @@ public partial class MainWindow : Window
                 if (ext != ".html" && ext != ".htm") continue;
 
                 var fileName = Path.GetFileName(filePath);
-                var destPath = Path.Combine(_viewModel.Vault.VaultPath, fileName);
+                var destDir = string.IsNullOrEmpty(targetRelativePath)
+                    ? _viewModel.Vault.VaultPath
+                    : _viewModel.Vault.GetFullPath(targetRelativePath);
+                Directory.CreateDirectory(destDir);
+                var destPath = Path.Combine(destDir, fileName);
 
-                // 如果同名文件已存在，加序号
+                // 同名文件加序号
                 if (File.Exists(destPath))
                 {
                     var nameNoExt = Path.GetFileNameWithoutExtension(fileName);
@@ -436,7 +457,7 @@ public partial class MainWindow : Window
                     do
                     {
                         fileName = $"{nameNoExt}_{counter}{ext}";
-                        destPath = Path.Combine(_viewModel.Vault.VaultPath, fileName);
+                        destPath = Path.Combine(destDir, fileName);
                         counter++;
                     } while (File.Exists(destPath));
                 }
@@ -452,7 +473,8 @@ public partial class MainWindow : Window
             _viewModel.RefreshFileTree();
             UpdateFileTreeVisibility();
             _viewModel.Git?.MarkDirty();
-            _viewModel.StatusText = $"📥 已导入 {imported} 个文件";
+            var destLabel = string.IsNullOrEmpty(targetRelativePath) ? "Vault 根目录" : targetRelativePath;
+            _viewModel.StatusText = $"📥 已导入 {imported} 个文件 → {destLabel}";
         }
     }
 

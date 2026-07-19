@@ -147,7 +147,7 @@ public class MainViewModel : ViewModelBaseWithCommands
     {
         if (_vault == null) return;
         var files = _vault.ListFiles();
-        Sidebar.LoadFiles(files);
+        Sidebar.LoadFiles(files, _vault.VaultPath);
     }
 
     // ═══════ 文件操作 ═══════

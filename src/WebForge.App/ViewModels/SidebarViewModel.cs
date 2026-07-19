@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using WebForge.Core.Models;
 
 namespace WebForge.App.ViewModels;
@@ -66,6 +67,7 @@ public class SidebarViewModel : ViewModelBaseWithCommands
     public event Action? FileTreeUpdated;
 
     private List<VaultFileInfo> _allFiles = [];
+    private string? _vaultPath;
 
     public RelayCommand? NewFolderCommand { get; }
     public RelayCommand? NewFileInFolderCommand { get; }
@@ -77,9 +79,10 @@ public class SidebarViewModel : ViewModelBaseWithCommands
 
     public RelayCommand ClearSearchCommand { get; }
 
-    public void LoadFiles(List<VaultFileInfo> files)
+    public void LoadFiles(List<VaultFileInfo> files, string? vaultPath = null)
     {
         _allFiles = files;
+        _vaultPath = vaultPath;
         RebuildTags(files);
         BuildTree(files);
         FileTreeUpdated?.Invoke();
@@ -113,62 +116,117 @@ public class SidebarViewModel : ViewModelBaseWithCommands
             .ThenBy(f => f.RelativePath)
             .ToList();
 
-        // 构建树结构
+        // 收集所有文件夹路径（包括空文件夹）
+        var allDirs = new HashSet<string>();
+        foreach (var file in fileList)
+        {
+            var dir = Path.GetDirectoryName(file.RelativePath)?.Replace('\\', '/');
+            while (!string.IsNullOrEmpty(dir))
+            {
+                allDirs.Add(dir);
+                dir = Path.GetDirectoryName(dir)?.Replace('\\', '/');
+            }
+        }
+
+        // 扫描空目录（没有 HTML 文件的目录也要显示）
+        if (!string.IsNullOrWhiteSpace(_vaultPath) && Directory.Exists(_vaultPath))
+        {
+            ScanEmptyDirs(_vaultPath, "", allDirs);
+        }
+
+        // 构建树结构：先建文件夹节点，再挂文件
         var rootNodes = new Dictionary<string, VaultTreeNode>();
         var roots = new List<VaultTreeNode>();
 
-        foreach (var file in fileList)
+        // 1. 创建所有文件夹节点
+        foreach (var dirPath in allDirs.OrderBy(d => d))
         {
-            var parts = file.RelativePath.Replace('\\', '/').Split('/');
-            
-            // 跳过 webforge 配置目录
-            if (parts.Length > 0 && parts[0] == ".webforge") continue;
-
+            var parts = dirPath.Split('/');
             VaultTreeNode? parent = null;
             var currentPath = "";
 
             for (int i = 0; i < parts.Length; i++)
             {
-                var isLast = i == parts.Length - 1;
                 var segment = parts[i];
+                if (string.IsNullOrEmpty(segment) || segment == ".webforge") continue;
                 currentPath = i == 0 ? segment : currentPath + "/" + segment;
 
                 if (!rootNodes.TryGetValue(currentPath, out var node))
                 {
                     node = new VaultTreeNode
                     {
-                        Name = isLast && !string.IsNullOrEmpty(file.Title) ? file.Title : segment,
-                        RelativePath = isLast ? file.RelativePath : currentPath,
-                        IsDirectory = !isLast,
-                        IsPinned = isLast && file.Pinned,
+                        Name = segment,
+                        RelativePath = currentPath,
+                        IsDirectory = true,
                         Children = [],
                     };
-
-                    if (isLast)
-                    {
-                        // 叶子节点（文件）
-                        node.FileInfo = file;
-                    }
-
                     rootNodes[currentPath] = node;
 
                     if (parent != null)
-                    {
                         parent.Children.Add(node);
-                    }
                     else
-                    {
                         roots.Add(node);
-                    }
                 }
-
                 parent = node;
             }
         }
 
-        // 对树排序：文件夹在前，字母序
+        // 2. 挂载文件到对应文件夹
+        foreach (var file in fileList)
+        {
+            var parts = file.RelativePath.Replace('\\', '/').Split('/');
+            if (parts.Length > 0 && parts[0] == ".webforge") continue;
+
+            var fileName = parts[^1];
+            var dirPath = parts.Length > 1
+                ? string.Join("/", parts.Take(parts.Length - 1))
+                : "";
+
+            var fileNode = new VaultTreeNode
+            {
+                Name = !string.IsNullOrEmpty(file.Title) ? file.Title : fileName,
+                RelativePath = file.RelativePath,
+                IsDirectory = false,
+                IsPinned = file.Pinned,
+                FileInfo = file,
+                Children = [],
+            };
+
+            if (string.IsNullOrEmpty(dirPath))
+            {
+                roots.Add(fileNode);
+            }
+            else if (rootNodes.TryGetValue(dirPath, out var parentNode))
+            {
+                parentNode.Children.Add(fileNode);
+            }
+            else
+            {
+                roots.Add(fileNode);
+            }
+        }
+
+        // 3. 排序：文件夹在上，文件在下，各自字母序
         SortTreeNodes(roots);
         RootNodes = new ObservableCollection<VaultTreeNode>(roots);
+    }
+
+    /// <summary>
+    /// 递归扫描空目录（不包含 HTML 文件的目录）。
+    /// </summary>
+    private static void ScanEmptyDirs(string basePath, string relativePath, HashSet<string> dirs)
+    {
+        var fullPath = string.IsNullOrEmpty(relativePath) ? basePath : Path.Combine(basePath, relativePath);
+        if (!Directory.Exists(fullPath)) return;
+
+        foreach (var subDir in Directory.GetDirectories(fullPath))
+        {
+            var dirName = Path.GetFileName(subDir);
+            if (dirName == ".webforge" || dirName == "_templates") continue;
+            var relDir = string.IsNullOrEmpty(relativePath) ? dirName : relativePath + "/" + dirName;
+            dirs.Add(relDir);
+            ScanEmptyDirs(basePath, relDir, dirs);
+        }
     }
 
     private static void SortTreeNodes(List<VaultTreeNode> nodes)
