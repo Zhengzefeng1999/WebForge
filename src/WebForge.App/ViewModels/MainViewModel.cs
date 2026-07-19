@@ -192,14 +192,50 @@ public class MainViewModel : ViewModelBaseWithCommands
 
     public void DeleteFile()
     {
-        if (_vault == null || Editor.CurrentPath == null) return;
+        if (_vault == null) return;
 
-        var result = MessageBox.Show(
-            $"确定要删除 \"{Editor.CurrentPath}\" 吗？\n此操作不可撤销。",
+        // 优先删除树中选中的节点
+        var selected = Sidebar.SelectedNode;
+        if (selected != null)
+        {
+            var msg = selected.IsDirectory
+                ? $"确定要删除文件夹「{selected.Name}」及其所有内容吗？\n此操作不可撤销！"
+                : $"确定要删除「{selected.Name}」吗？";
+
+            var r = MessageBox.Show(msg, "WebForge — 确认删除",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (r != MessageBoxResult.Yes) return;
+
+            try
+            {
+                var fullPath = _vault.GetFullPath(selected.RelativePath);
+                if (selected.IsDirectory)
+                    System.IO.Directory.Delete(fullPath, true);
+                else
+                    System.IO.File.Delete(fullPath);
+
+                Editor.Clear();
+                RefreshFileTree();
+                _git?.MarkDirty();
+                StatusText = $"🗑️ 已删除: {selected.Name}";
+                return;
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"❌ 删除失败: {ex.Message}";
+                return;
+            }
+        }
+
+        // fallback: 删除当前编辑的文件
+        if (Editor.CurrentPath == null) return;
+
+        var result2 = MessageBox.Show(
+            $"确定要删除「{Editor.CurrentPath}」吗？\n此操作不可撤销。",
             "WebForge — 确认删除",
             MessageBoxButton.YesNo, MessageBoxImage.Warning);
 
-        if (result == MessageBoxResult.Yes)
+        if (result2 == MessageBoxResult.Yes)
         {
             _vault.DeleteFile(Editor.CurrentPath);
             Editor.Clear();

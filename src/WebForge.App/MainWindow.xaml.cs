@@ -158,7 +158,27 @@ public partial class MainWindow : Window
 
     private void BtnNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
     private void MenuNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
-    private void MenuNewFile_Click(object sender, RoutedEventArgs e) => _viewModel.NewFile();
+    private void MenuNewFile_Click(object sender, RoutedEventArgs e) => CreateNewFile();
+    private void MenuDelete_Click(object sender, RoutedEventArgs e) => DeleteSelected();
+
+    /// <summary>
+    /// 获取当前在树中选中的文件夹路径（用于在其中创建子文件/子文件夹）。
+    /// 如果选中的是文件，取其父文件夹；未选中则用 Vault 根目录。
+    /// </summary>
+    private string GetTargetFolder()
+    {
+        if (_viewModel.Vault == null) return "";
+
+        var selected = _viewModel.Sidebar.SelectedNode;
+        if (selected != null)
+        {
+            if (selected.IsDirectory)
+                return selected.RelativePath;
+            else
+                return Path.GetDirectoryName(selected.RelativePath)?.Replace('\\', '/') ?? "";
+        }
+        return ""; // 根目录
+    }
 
     private void CreateNewFolder()
     {
@@ -175,15 +195,102 @@ public partial class MainWindow : Window
 
         try
         {
-            var newPath = Path.Combine(_viewModel.Vault.VaultPath, folderName);
-            Directory.CreateDirectory(newPath);
+            // 在当前选中的文件夹内创建子文件夹
+            var parent = GetTargetFolder();
+            var relativePath = string.IsNullOrEmpty(parent)
+                ? folderName
+                : parent + "/" + folderName;
+
+            var fullPath = _viewModel.Vault.GetFullPath(relativePath);
+            Directory.CreateDirectory(fullPath);
             _viewModel.RefreshFileTree();
             UpdateFileTreeVisibility();
-            _viewModel.StatusText = $"📂 已创建文件夹: {folderName}";
+            _viewModel.Git?.MarkDirty();
+            _viewModel.StatusText = $"📂 已创建: {relativePath}";
         }
         catch (Exception ex)
         {
             _viewModel.StatusText = $"❌ 创建失败: {ex.Message}";
+        }
+    }
+
+    private void CreateNewFile()
+    {
+        if (_viewModel.Vault == null)
+        {
+            _viewModel.StatusText = "❌ 请先打开 Vault";
+            return;
+        }
+
+        var fileName = Microsoft.VisualBasic.Interaction.InputBox(
+            "输入 HTML 文件名（无需 .html 后缀）：", "新建 HTML 文件", "新页面");
+
+        if (string.IsNullOrWhiteSpace(fileName)) return;
+        if (!fileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            fileName += ".html";
+
+        // 在当前选中的文件夹内创建
+        var parent = GetTargetFolder();
+        var relativePath = string.IsNullOrEmpty(parent)
+            ? fileName
+            : parent + "/" + fileName;
+
+        var template = WebForge.Core.Services.TemplateService.GetDefaultTemplate(
+            Path.GetFileNameWithoutExtension(fileName));
+        var meta = WebForge.Core.Models.HtmlDocumentMeta.CreateDefault(
+            Path.GetFileNameWithoutExtension(fileName));
+
+        _viewModel.Vault.CreateHtml(relativePath, template, meta);
+        _viewModel.RefreshFileTree();
+        UpdateFileTreeVisibility();
+        _viewModel.Git?.MarkDirty();
+        _viewModel.StatusText = $"📄 已创建: {relativePath}";
+    }
+
+    private void DeleteSelected()
+    {
+        if (_viewModel.Vault == null) return;
+
+        var selected = _viewModel.Sidebar.SelectedNode;
+        if (selected == null)
+        {
+            _viewModel.StatusText = "请先选中要删除的文件或文件夹";
+            return;
+        }
+
+        var targetName = selected.Name;
+        var confirmMsg = selected.IsDirectory
+            ? $"确定要删除文件夹「{targetName}」及其所有内容吗？\n此操作不可撤销！"
+            : $"确定要删除「{targetName}」吗？";
+
+        var result = MessageBox.Show(confirmMsg, "WebForge — 确认删除",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        try
+        {
+            var fullPath = _viewModel.Vault.GetFullPath(selected.RelativePath);
+
+            if (selected.IsDirectory)
+            {
+                Directory.Delete(fullPath, true);
+            }
+            else
+            {
+                File.Delete(fullPath);
+            }
+
+            _viewModel.Editor.Clear();
+            _viewModel.RefreshFileTree();
+            UpdateFileTreeVisibility();
+            _viewModel.Git?.MarkDirty();
+            _viewModel.StatusText = $"🗑️ 已删除: {targetName}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"删除失败: {ex.Message}", "WebForge", 
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

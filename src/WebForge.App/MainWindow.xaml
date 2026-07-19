@@ -22,6 +22,7 @@
         <KeyBinding Modifiers="Ctrl+Shift" Key="P" Command="{Binding PushCommand}" />
         <KeyBinding Modifiers="Ctrl+Shift" Key="L" Command="{Binding PullCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="O" Command="{Binding OpenVaultCommand}" />
+        <KeyBinding Key="Delete" Command="{Binding DeleteFileCommand}" />
     </Window.InputBindings>
 
     <Border Background="{StaticResource BackgroundBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
@@ -195,8 +196,10 @@
                                   Margin="4,0" Visibility="Collapsed">
                             <TreeView.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="📄 新建 HTML 文件" Click="MenuNewFile_Click" />
-                                    <MenuItem Header="📂 新建文件夹" Click="MenuNewFolder_Click" />
+                                    <MenuItem Header="📄 在此新建 HTML" Click="MenuNewFile_Click" />
+                                    <MenuItem Header="📂 在此新建子文件夹" Click="MenuNewFolder_Click" />
+                                    <Separator />
+                                    <MenuItem Header="🗑️ 删除" Click="MenuDelete_Click" />
                                 </ContextMenu>
                             </TreeView.ContextMenu>
                             <TreeView.Resources>
