@@ -133,11 +133,20 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- 面板标题 -->
-                    <Border Grid.Row="0" Padding="12,10,12,6" 
+                    <!-- 面板标题 + 新建文件夹按钮 -->
+                    <Border Grid.Row="0" Padding="12,10,8,6" 
                             BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
-                        <TextBlock Text="📁 我的页面" Foreground="{StaticResource TextDimBrush}" 
-                                   FontSize="11" FontWeight="SemiBold" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="📁 我的页面" Foreground="{StaticResource TextDimBrush}" 
+                                       FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" x:Name="BtnNewFolder" Click="BtnNewFolder_Click"
+                                    ToolTip="新建子文件夹" Style="{StaticResource ToolBarButtonStyle}"
+                                    Padding="6,3" FontSize="11">📂+</Button>
+                        </Grid>
                     </Border>
 
                     <!-- 搜索框 -->
@@ -184,6 +193,12 @@
                                   SelectedItemChanged="FileTree_SelectedItemChanged"
                                   Background="Transparent" BorderThickness="0"
                                   Margin="4,0" Visibility="Collapsed">
+                            <TreeView.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="📄 新建 HTML 文件" Click="MenuNewFile_Click" />
+                                    <MenuItem Header="📂 新建文件夹" Click="MenuNewFolder_Click" />
+                                </ContextMenu>
+                            </TreeView.ContextMenu>
                             <TreeView.Resources>
                                 <HierarchicalDataTemplate DataType="{x:Type vm:VaultTreeNode}" ItemsSource="{Binding Children}">
                                     <Grid Margin="0,1">

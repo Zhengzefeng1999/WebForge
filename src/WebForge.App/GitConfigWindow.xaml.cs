@@ -82,12 +82,19 @@ public partial class GitConfigWindow : Window
                 var result = await _mainVm.Git.InitializeAsync(url, token, branch);
                 if (result.Success)
                 {
+                    // 持久化到 VaultConfig（下次打开自动恢复）
+                    if (_mainVm.Vault != null)
+                    {
+                        _mainVm.Vault.Config.GitHubRemoteUrl = url;
+                        _mainVm.Vault.Config.GitHubBranch = branch;
+                        _mainVm.Vault.SaveConfig();
+                    }
+
                     _mainVm.IsSyncConfigured = true;
                     _mainVm.SyncStatus = "Git ✓";
                     TxtStatus.Text = "✅ 配置成功！可以 Push/Pull 了";
                     TxtStatus.Foreground = FindResource("SuccessBrush") as System.Windows.Media.Brush;
 
-                    // 延迟关闭
                     await Task.Delay(1000);
                     Close();
                 }

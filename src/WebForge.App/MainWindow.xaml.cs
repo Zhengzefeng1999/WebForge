@@ -154,6 +154,39 @@ public partial class MainWindow : Window
         new GitConfigWindow(_viewModel) { Owner = this }.ShowDialog();
     }
 
+    // ═══════ 文件夹操作 ═══════
+
+    private void BtnNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
+    private void MenuNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
+    private void MenuNewFile_Click(object sender, RoutedEventArgs e) => _viewModel.NewFile();
+
+    private void CreateNewFolder()
+    {
+        if (_viewModel.Vault == null)
+        {
+            _viewModel.StatusText = "❌ 请先打开 Vault";
+            return;
+        }
+
+        var folderName = Microsoft.VisualBasic.Interaction.InputBox(
+            "输入新文件夹名称：", "新建文件夹", "新文件夹");
+
+        if (string.IsNullOrWhiteSpace(folderName)) return;
+
+        try
+        {
+            var newPath = Path.Combine(_viewModel.Vault.VaultPath, folderName);
+            Directory.CreateDirectory(newPath);
+            _viewModel.RefreshFileTree();
+            UpdateFileTreeVisibility();
+            _viewModel.StatusText = $"📂 已创建文件夹: {folderName}";
+        }
+        catch (Exception ex)
+        {
+            _viewModel.StatusText = $"❌ 创建失败: {ex.Message}";
+        }
+    }
+
     // ═══════ 视图模式 ═══════
 
     private void BtnSourceMode_Click(object sender, RoutedEventArgs e) => ApplyViewMode("source");

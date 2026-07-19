@@ -113,25 +113,32 @@ public class MainViewModel : ViewModelBaseWithCommands
 
         _git = new GitSyncService(path);
         _git.LoadToken();
-        _git.StartAutoCommit(_vault.Config.AutoCommitDelaySeconds);
 
-        // 同步 SyncViewModel 的配置到 Git 服务
-        if (_git.IsConfigured)
+        // 从 VaultConfig 恢复 Git 配置
+        var config = _vault.Config;
+        if (!string.IsNullOrWhiteSpace(config.GitHubRemoteUrl) && _git.IsConfigured)
         {
-            Sync.RemoteUrl = _git.RemoteUrl ?? "";
-            Sync.Branch = _git.Branch;
+            _ = _git.InitializeAsync(config.GitHubRemoteUrl, "", config.GitHubBranch ?? "main");
+            IsSyncConfigured = true;
+            SyncStatus = "Git ✓";
+            Sync.RemoteUrl = config.GitHubRemoteUrl;
+            Sync.Branch = config.GitHubBranch ?? "main";
+        }
+        else
+        {
+            IsSyncConfigured = _git.IsConfigured;
+            SyncStatus = _git.IsConfigured ? "Git ✓" : "Git 未配置";
         }
 
-        IsSyncConfigured = _git.IsConfigured;
-        SyncStatus = _git.IsConfigured ? "Git ✓" : "Git 未配置";
+        _git.StartAutoCommit(config.AutoCommitDelaySeconds);
 
         // 自动 Pull
-        if (_git.IsConfigured && _vault.Config.AutoPullOnStartup)
+        if (_git.IsConfigured && config.AutoPullOnStartup)
         {
             _ = PullAsync();
         }
 
-        WindowTitle = $"WebForge — {_vault.Config.VaultName} [{path}]";
+        WindowTitle = $"WebForge — {config.VaultName} [{path}]";
         RefreshFileTree();
         StatusText = $"Vault 已打开: {path}";
     }
