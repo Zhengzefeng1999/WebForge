@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebForge 使用手册</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #1a1b26; --surface: #24283b; --surface2: #2f3347; --border: #3b4261;
+    --text: #c0caf5; --dim: #565f89; --muted: #414868; --accent: #7aa2f7; 
+    --accent2: #bb9af7; --success: #9ece6a; --warning: #e0af68; --error: #f7768e;
+  }
+  body {
+    font-family: 'Segoe UI', 'Microsoft YaHei', -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.8; font-size: 15px;
+  }
+  /* ─── Header ─── */
+  .hero {
+    background: linear-gradient(135deg, #1a1b26 0%, #24283b 50%, #1e2a4a 100%);
+    border-bottom: 1px solid var(--border); padding: 80px 24px 60px; text-align: center;
+    position: relative; overflow: hidden;
+  }
+  .hero::before {
+    content: ''; position: absolute; top: -50%; left: -50%; width: 200%; height: 200%;
+    background: radial-gradient(ellipse at 30% 50%, rgba(122,162,247,0.08) 0%, transparent 60%),
+                radial-gradient(ellipse at 70% 50%, rgba(187,154,247,0.06) 0%, transparent 60%);
+  }
+  .hero h1 { font-size: 48px; font-weight: 700; position: relative; letter-spacing: -1px; }
+  .hero h1 span { color: var(--accent); }
+  .hero p { color: var(--dim); font-size: 18px; margin-top: 12px; position: relative; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); 
+           border: 1px solid var(--border); border-radius: 20px; padding: 6px 16px; 
+           font-size: 13px; color: var(--dim); margin: 20px 6px 0; }
+  .badge .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .dot-green { background: var(--success); }
+  .dot-blue { background: var(--accent); }
+
+  /* ─── Content ─── */
+  .container { max-width: 860px; margin: 0 auto; padding: 48px 24px 80px; }
+
+  h2 {
+    font-size: 26px; font-weight: 700; margin: 56px 0 20px; padding-bottom: 10px;
+    border-bottom: 1px solid var(--border); letter-spacing: -0.5px;
+  }
+  h2::before { content: '⛏️ '; font-size: 22px; }
+  h3 { font-size: 18px; font-weight: 600; margin: 32px 0 12px; color: var(--accent); }
+  h4 { font-size: 15px; font-weight: 600; margin: 20px 0 8px; color: var(--text); }
+
+  p { margin: 10px 0; }
+  a { color: var(--accent); text-decoration: none; border-bottom: 1px solid transparent; 
+      transition: border-color 0.2s; }
+  a:hover { border-color: var(--accent); }
+
+  /* ─── Cards ─── */
+  .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); 
+                gap: 16px; margin: 20px 0; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 20px; transition: border-color 0.2s, transform 0.15s;
+  }
+  .card:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .card .icon { font-size: 28px; margin-bottom: 10px; }
+  .card h4 { margin: 0 0 6px; font-size: 15px; }
+  .card p { font-size: 13px; color: var(--dim); margin: 0; }
+
+  /* ─── Code ─── */
+  code {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+    padding: 2px 7px; font-size: 13px; font-family: 'Cascadia Code', 'Consolas', monospace;
+    color: var(--accent2);
+  }
+  pre {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 16px 20px; overflow-x: auto; font-size: 13px; margin: 12px 0;
+    line-height: 1.6;
+  }
+  pre code { background: none; border: none; padding: 0; color: var(--text); }
+
+  /* ─── KBD ─── */
+  kbd {
+    display: inline-block; background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 4px; padding: 1px 7px; font-size: 12px; font-family: inherit;
+    color: var(--text); box-shadow: 0 1px 0 var(--border);
+  }
+
+  /* ─── Tables ─── */
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
+  th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { color: var(--dim); font-weight: 600; font-size: 12px; text-transform: uppercase; 
+       letter-spacing: 0.5px; }
+  td { color: var(--text); }
+  tr:hover td { background: var(--surface); }
+
+  /* ─── Steps ─── */
+  .steps { counter-reset: step; list-style: none; padding: 0; }
+  .steps li { counter-increment: step; padding: 14px 0 14px 48px; position: relative; 
+              border-bottom: 1px solid var(--border); }
+  .steps li::before {
+    content: counter(step); position: absolute; left: 0; top: 12px;
+    width: 30px; height: 30px; background: var(--accent); color: var(--bg);
+    border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 14px;
+  }
+  .steps li:last-child { border-bottom: none; }
+
+  /* ─── Tips ─── */
+  .tip {
+    background: rgba(122,162,247,0.08); border-left: 3px solid var(--accent);
+    border-radius: 0 6px 6px 0; padding: 12px 16px; margin: 16px 0; font-size: 14px;
+  }
+  .tip::before { content: '💡 '; }
+  .warn {
+    background: rgba(247,119,142,0.08); border-left: 3px solid var(--error);
+    border-radius: 0 6px 6px 0; padding: 12px 16px; margin: 16px 0; font-size: 14px;
+  }
+  .warn::before { content: '⚠️ '; }
+
+  /* ─── Footer ─── */
+  footer {
+    text-align: center; padding: 40px 24px; color: var(--muted); font-size: 13px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* ─── Responsive ─── */
+  @media (max-width: 600px) {
+    .hero h1 { font-size: 32px; }
+    .card-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════ Hero ═══════════ -->
+<header class="hero">
+  <h1>⛏️ Web<span>Forge</span></h1>
+  <p>HTML 收藏管理器 · 把网页锻造成你的知识利器</p>
+  <div>
+    <span class="badge"><span class="dot dot-green"></span> v0.1.0</span>
+    <span class="badge"><span class="dot dot-blue"></span> 本地优先 · GitHub 同步</span>
+  </div>
+</header>
+
+<!-- ═══════════ Content ═══════════ -->
+<div class="container">
+
+<!-- ───── 快速入门 ───── -->
+<h2>快速入门</h2>
+
+<ol class="steps">
+  <li>
+    <strong>下载</strong> — 从 <a href="https://github.com/Zhengzefeng1999/WebForge/releases">Releases</a> 下载 <code>WebForge.exe</code>，放到任意文件夹，双击运行。
+    <div class="tip">Windows 11 开箱即用。Windows 10 需安装 <a href="https://go.microsoft.com/fwlink/p/?LinkId=2124703">WebView2 Runtime</a>（很小的系统组件）。</div>
+  </li>
+  <li>
+    <strong>打开 Vault</strong> — 按 <kbd>Ctrl</kbd> + <kbd>O</kbd>，选择一个文件夹作为你的知识库（Vault）。
+    WebForge 会自动扫描其中的 <code>.html</code> 文件并展示在左侧面板。
+  </li>
+  <li>
+    <strong>导入文件</strong> — 直接把 <code>.html</code> 文件从资源管理器拖进左侧面板。也支持从网页 URL 抓取（点击工具栏「🔗 抓取」）。
+  </li>
+  <li>
+    <strong>编辑 &amp; 预览</strong> — 点击左侧文件列表中的任意文件，左边是 Monaco 编辑器（源码），右边是实时预览。工具栏可切换「源码 / 分屏 / 预览」三种视图模式。
+  </li>
+  <li>
+    <strong>保存</strong> — <kbd>Ctrl</kbd> + <kbd>S</kbd>，搞定。
+  </li>
+</ol>
+
+<div class="warn">
+  <strong>首次启动慢？</strong> 第一次运行 .NET 需要解压内置文件和初始化 WebView2，大约 5-10 秒。后续启动就快多了。
+</div>
+
+<!-- ───── 快捷键 ───── -->
+<h2>快捷键</h2>
+
+<table>
+  <tr><th>快捷键</th><th>功能</th></tr>
+  <tr><td><kbd>Ctrl</kbd> + <kbd>O</kbd></td><td>打开 Vault 文件夹</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + <kbd>N</kbd></td><td>新建 HTML 文件</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + <kbd>S</kbd></td><td>保存当前文件</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd></td><td>Push 到 GitHub</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd></td><td>从 GitHub Pull</td></tr>
+</table>
+
+<!-- ───── Vault 管理 ───── -->
+<h2>Vault 管理</h2>
+
+<h3>什么是 Vault？</h3>
+<p>Vault 就是一个本地文件夹。仿 Obsidian 的理念：<strong>文件夹 = 分类，HTML 文件 = 笔记</strong>。你可以在 Vault 里自由创建子文件夹来组织内容。</p>
+
+<div class="card-grid">
+  <div class="card">
+    <div class="icon">📁</div>
+    <h4>文件夹自动分类</h4>
+    <p>Vault 下的子文件夹自动作为分类展示，文件夹排在文件上面，字母排序。</p>
+  </div>
+  <div class="card">
+    <div class="icon">🔍</div>
+    <h4>搜索 &amp; 标签筛选</h4>
+    <p>顶部的搜索框支持按文件名、标题、标签搜索。底部标签列表可点选筛选。</p>
+  </div>
+  <div class="card">
+    <div class="icon">📥</div>
+    <h4>拖拽导入</h4>
+    <p>从资源管理器拖 <code>.html</code> 文件到左侧面板，自动复制到 Vault。同名文件自动加序号。</p>
+  </div>
+  <div class="card">
+    <div class="icon">💾</div>
+    <h4>记住上次 Vault</h4>
+    <p>关闭后重新打开 WebForge，自动加载上次打开的 Vault，无需重复选择。</p>
+  </div>
+</div>
+
+<!-- ───── 编辑 & 预览 ───── -->
+<h2>编辑 &amp; 预览</h2>
+
+<h3>Monaco Editor</h3>
+<p>内置 VS Code 同款 <strong>Monaco Editor</strong>，提供：</p>
+<ul style="margin: 8px 0 8px 20px; color: var(--dim);">
+  <li>HTML / CSS / JavaScript 语法高亮</li>
+  <li>自动补全、Emmet 缩写</li>
+  <li>括号配对高亮、自动闭合标签</li>
+  <li>代码折叠、多光标编辑</li>
+  <li>MiniMap 缩略图导航</li>
+</ul>
+
+<h3>三种视图模式</h3>
+<table>
+  <tr><th>模式</th><th>图标</th><th>说明</th></tr>
+  <tr><td>源码</td><td>&lt;&gt;</td><td>全屏 Monaco 编辑器，专注写代码</td></tr>
+  <tr><td>分屏</td><td>◧</td><td>左边编辑器 + 右边实时预览，所见即所得</td></tr>
+  <tr><td>预览</td><td>👁</td><td>全屏 WebView2 预览，查看最终效果</td></tr>
+</table>
+
+<div class="tip">
+  编辑 HTML 时，预览窗口在 300ms 内自动刷新。分屏模式下中间的分割线可以拖动调整比例。
+</div>
+
+<!-- ───── 元数据 & 标签 ───── -->
+<h2>元数据 &amp; 标签</h2>
+
+<p>每个 HTML 文件头部嵌入一段 JSON 元数据注释（不影响浏览器渲染）：</p>
+
+<pre><code>&lt;!--webforge
+{
+  "id": "a1b2c3d4e5f6",
+  "title": "CSS Grid 布局完全指南",
+  "source": "https://css-tricks.com/.../complete-guide-grid/",
+  "tags": ["CSS", "布局", "前端"],
+  "created": "2026-07-19T10:00:00Z",
+  "modified": "2026-07-19T15:30:00Z",
+  "pinned": false,
+  "description": "CSS Grid 的完整参考"
+}
+--&gt;
+&lt;!DOCTYPE html&gt;
+&lt;html&gt;...</code></pre>
+
+<p>元数据包含：标题、来源 URL、标签列表、创建/修改时间、置顶标记、描述。这些信息用于搜索和分类，完全存储在文件内部，复制到其他电脑不丢失。</p>
+
+<!-- ───── GitHub 同步 ───── -->
+<h2>GitHub 同步</h2>
+
+<h3>配置</h3>
+<ol class="steps">
+  <li>在 GitHub 创建一个<strong>空仓库</strong>（不要勾选 README、.gitignore）</li>
+  <li>打开 GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)</li>
+  <li>生成 token，勾选 <code>repo</code> 权限，复制</li>
+  <li>在 WebForge 工具栏点击 <strong>「🔧 配置 Git」</strong></li>
+  <li>填入仓库地址、Token、分支名 → 保存</li>
+</ol>
+
+<h3>使用</h3>
+<p>配置完成后：</p>
+<ul style="margin: 8px 0 8px 20px; color: var(--dim);">
+  <li>文件保存后 <strong>自动 commit</strong>（5 秒延迟）</li>
+  <li>打开 Vault 时 <strong>自动 pull</strong>（如果启用了自动拉取）</li>
+  <li>手动 Push：工具栏 <strong>⬆ Push</strong> 或 <kbd>Ctrl+Shift+P</kbd></li>
+  <li>手动 Pull：工具栏 <strong>⬇ Pull</strong> 或 <kbd>Ctrl+Shift+L</kbd></li>
+</ul>
+
+<h3>多设备同步</h3>
+<pre><code>电脑 A ←→ GitHub ←→ 电脑 B
+ (Push/Pull)       (Push/Pull)</code></pre>
+<p>两台电脑都装 WebForge，Vault 指向同一个 GitHub 仓库，一键同步所有收藏。</p>
+
+<div class="warn">
+  Token 使用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code> 中，仅当前 Windows 用户可解密。绝对不会上传到 GitHub。
+</div>
+
+<!-- ───── 浏览器扩展 ───── -->
+<h2>浏览器扩展</h2>
+
+<h3>安装</h3>
+<ol class="steps">
+  <li>打开 Chrome/Edge，地址栏输入 <code>chrome://extensions</code></li>
+  <li>开启右上角 <strong>「开发者模式」</strong></li>
+  <li>点击 <strong>「加载已解压的扩展」</strong></li>
+  <li>选择 <code>WebForge/extension/</code> 文件夹</li>
+</ol>
+
+<h3>使用</h3>
+<p>浏览网页时点击扩展图标 → 输入标题和标签 → 点击「保存」→ 页面 HTML（含 CSS 和图片）自动保存到 Vault。</p>
+
+<div class="tip">
+  确保 WebForge 桌面应用在后台运行，扩展通过本地 API（<code>localhost:18522</code>）通信。
+</div>
+
+<!-- ───── 网页抓取 ───── -->
+<h2>网页抓取</h2>
+
+<p>工具栏「🔗 抓取」功能可以将任意网页保存为自包含的单个 HTML 文件：</p>
+
+<pre><code>输入 URL
+  → 下载 HTML
+  → 提取 &lt;link&gt; 的 CSS → 内联为 &lt;style&gt;
+  → 提取 &lt;img&gt; 的图片 → 转 base64 data URI
+  → 保留外部 JS（安全）
+  → 插入元数据 + &lt;base&gt; 标签
+  → 写入 Vault</code></pre>
+
+<div class="warn">
+  图片最大 2MB，超过的图片保留原始链接。外部 JavaScript 不会被下载执行，确保安全。
+</div>
+
+<!-- ───── 常见问题 ───── -->
+<h2>常见问题</h2>
+
+<h4>Q: 为什么源码不显示？</h4>
+<p>可能 WebView2 还没加载完。启动时状态栏会显示「⏳ 正在加载编辑器...」，等几秒变成「✅ 就绪」后再操作。</p>
+
+<h4>Q: Push 报 "Certificate revocation" 错误？</h4>
+<p>已修复。如果还遇到，请确保更新到最新版本的 WebForge.exe。</p>
+
+<h4>Q: 能把 markdown 也放进去吗？</h4>
+<p>目前只支持 HTML 文件。未来可以考虑扩展。</p>
+
+<h4>Q: 怎么把 exe 发给别人用？</h4>
+<p>直接把 <code>WebForge.exe</code> 这个文件发过去就行，106MB，对方双击就能用（Win10 需先装 WebView2 Runtime）。</p>
+
+</div>
+
+<!-- ═══════════ Footer ═══════════ -->
+<footer>
+  <p>⛏️ WebForge v0.1.0 · Made with ❤️ by Zhengzefeng · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
+  <p style="margin-top: 6px;">本地优先 · 纯文本可迁移 · 开源免费</p>
+</footer>
+
+</body>
+</html>
