@@ -329,17 +329,53 @@
                 <Grid Grid.Column="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
+                    <!-- 标签栏 -->
+                    <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" 
+                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
+                            Padding="4,0">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <ItemsControl ItemsSource="{Binding Editor.OpenTabs}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border x:Name="TabBorder" Margin="0,0,1,0" Padding="10,5"
+                                                Background="Transparent" CornerRadius="4,4,0,0" Cursor="Hand"
+                                                MouseLeftButtonDown="Tab_Click" Tag="{Binding}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" FontSize="11.5"
+                                                           Foreground="{StaticResource TextBrush}" />
+                                                <TextBlock Text=" ●" VerticalAlignment="Center" FontSize="11.5"
+                                                           Foreground="{StaticResource WarningBrush}"
+                                                           Visibility="{Binding IsDirty, Converter={StaticResource BoolToVisibility}}" />
+                                                <Button Content="✕" FontSize="10" Foreground="{StaticResource TextDimBrush}"
+                                                        Background="Transparent" BorderThickness="0"
+                                                        Padding="2,0" Cursor="Hand"
+                                                        Click="TabClose_Click" Tag="{Binding}"
+                                                        ToolTip="关闭标签页" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+
                     <!-- 顶部信息条 -->
-                    <Border Grid.Row="0" Background="{StaticResource BackgroundBrush}" 
+                    <Border Grid.Row="1" Background="{StaticResource BackgroundBrush}" 
                             BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,5">
                         <TextBlock Text="{Binding Editor.StatusText}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5" />
                     </Border>
 
                     <!-- 编辑器 + 预览 容器 -->
-                    <Grid Grid.Row="1" x:Name="EditorPreviewContainer" Background="{StaticResource BackgroundBrush}">
+                    <Grid Grid.Row="2" x:Name="EditorPreviewContainer" Background="{StaticResource BackgroundBrush}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="EditorCol" Width="*" />
                             <ColumnDefinition x:Name="SplitterCol" Width="Auto" />

@@ -541,6 +541,32 @@ public partial class MainWindow : Window
         }
     }
 
+    // ═══════ 标签页操作 ═══════
+
+    private void Tab_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Border b && b.Tag is EditorTab tab)
+        {
+            _viewModel.Editor.ActiveTab = tab;
+            if (_webViewManager != null)
+                _ = _webViewManager.SetEditorContent(tab.Content);
+        }
+    }
+
+    private void TabClose_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is EditorTab tab)
+        {
+            _viewModel.Editor.CloseTab(tab);
+            var active = _viewModel.Editor.ActiveTab;
+            if (active != null && _webViewManager != null)
+                _ = _webViewManager.SetEditorContent(active.Content);
+            if (_viewModel.Editor.OpenTabs.Count == 0)
+                _viewModel.Editor.StatusText = "";
+            e.Handled = true;
+        }
+    }
+
     // ═══════ 视图模式 ═══════
 
     /// <summary>
@@ -781,8 +807,9 @@ public partial class MainWindow : Window
     {
         _viewModel.OpenFile(relativePath);
         UpdateFileTreeVisibility();
-        if (_webViewManager != null)
-            await _webViewManager.SetEditorContent(_viewModel.Editor.HtmlContent);
+        var tab = _viewModel.Editor.ActiveTab;
+        if (_webViewManager != null && tab != null)
+            await _webViewManager.SetEditorContent(tab.Content);
     }
 
     private void OnPreviewContentChanged(string html)

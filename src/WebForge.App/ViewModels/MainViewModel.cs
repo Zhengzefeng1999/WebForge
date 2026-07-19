@@ -173,20 +173,27 @@ public class MainViewModel : ViewModelBaseWithCommands
         var html = _vault.ReadHtml(relativePath);
         var meta = _vault.ReadMeta(relativePath);
 
-        Editor.LoadContent(relativePath, html, meta);
+        Editor.OpenFile(relativePath, html, meta);
         WindowTitle = $"WebForge — {meta?.Title ?? relativePath}";
     }
 
     public void SaveFile()
     {
-        if (_vault == null || Editor.CurrentPath == null) return;
+        if (_vault == null) return;
+
+        var tab = Editor.ActiveTab;
+        if (tab == null) return;
 
         var html = Editor.GetCurrentContent();
-        _vault.SaveHtml(Editor.CurrentPath, html, Editor.CurrentMeta);
+        if (string.IsNullOrEmpty(html)) return;
+
+        tab.Content = html;
+        tab.IsDirty = false;
+        _vault.SaveHtml(tab.FilePath, html, Editor.CurrentMeta);
         _git?.MarkDirty();
 
         RefreshFileTree();
-        StatusText = $"已保存: {Editor.CurrentPath}";
+        StatusText = $"已保存: {tab.FilePath}";
         SyncStatus = "⚫ 待提交";
     }
 
