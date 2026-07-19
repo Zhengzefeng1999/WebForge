@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 using WebForge.App.Services;
 using WebForge.App.ViewModels;
+using WebForge.Core.Models;
 
 namespace WebForge.App;
 
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
 
         _viewModel.Sidebar.FileSelected += OnFileSelected;
         _viewModel.Sidebar.FileTreeUpdated += () => Dispatcher.Invoke(UpdateFileTreeVisibility);
+        _viewModel.Sidebar.OnSearchTextChanged += OnSearchTextChanged;
         _viewModel.Editor.OnContentChanged += OnPreviewContentChanged;
 
         _viewModel.PropertyChanged += (s, e) =>
@@ -153,6 +155,42 @@ public partial class MainWindow : Window
             return;
         }
         new GitConfigWindow(_viewModel) { Owner = this }.ShowDialog();
+    }
+
+    // ═══════ 搜索 ═══════
+
+    private void OnSearchTextChanged(string query)
+    {
+        _viewModel.Sidebar.SearchContent(query);
+        var hasResults = _viewModel.Sidebar.SearchResults.Count > 0;
+        SearchPopup.IsOpen = !string.IsNullOrWhiteSpace(query) && hasResults;
+    }
+
+    private void SearchResult_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is ListBox lb && lb.SelectedItem is SearchResult result)
+        {
+            _viewModel.OpenFile(result.FileInfo.RelativePath);
+            if (_webViewManager != null)
+                _ = _webViewManager.SetEditorContent(_viewModel.Editor.HtmlContent);
+            SearchPopup.IsOpen = false;
+        }
+    }
+
+    private void MenuSearchFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = _viewModel.Sidebar.SelectedNode;
+        if (selected == null) return;
+
+        var folderPath = selected.IsDirectory ? selected.RelativePath
+            : Path.GetDirectoryName(selected.RelativePath)?.Replace('\\', '/') ?? "";
+
+        _viewModel.Sidebar.SetSearchScope(folderPath);
+        SearchBox.Focus();
+        SearchBox.SelectAll();
+        _viewModel.StatusText = string.IsNullOrEmpty(folderPath)
+            ? "🔍 搜索范围：Vault 根目录"
+            : $"🔍 搜索范围：{folderPath}";
     }
 
     // ═══════ 文件夹操作 ═══════

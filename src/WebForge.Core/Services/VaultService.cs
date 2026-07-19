@@ -208,8 +208,60 @@ public class VaultService
     // ═══════ 搜索 ═══════
 
     /// <summary>
-    /// 简易全文搜索：在文件名、标题、标签、描述中匹配。
-    /// 不依赖 Lucene，适合几千个文件规模。
+    /// 全文内容搜索：在 HTML 正文中搜索，返回匹配片段。
+    /// </summary>
+    public List<SearchResult> SearchContent(string query, string? folderScope = null, int maxResults = 20)
+    {
+        var results = new List<SearchResult>();
+        if (string.IsNullOrWhiteSpace(query) || query.Length < 1) return results;
+
+        var files = ListFiles();
+        if (!string.IsNullOrEmpty(folderScope))
+        {
+            var scope = folderScope.Replace('\\', '/').TrimEnd('/') + "/";
+            files = files.Where(f => f.RelativePath.Replace('\\', '/').StartsWith(scope)).ToList();
+        }
+
+        var lowerQuery = query.ToLowerInvariant();
+
+        foreach (var file in files)
+        {
+            try
+            {
+                var fullPath = GetFullPath(file.RelativePath);
+                var content = File.ReadAllText(fullPath);
+                // 移除 HTML 标签只取文本
+                var textContent = System.Text.RegularExpressions.Regex.Replace(content, "<[^>]+>", " ");
+                textContent = System.Text.RegularExpressions.Regex.Replace(textContent, @"\s+", " ").Trim();
+
+                var idx = textContent.ToLowerInvariant().IndexOf(lowerQuery);
+                if (idx < 0) continue;
+
+                // 提取上下文片段（前后各 60 字符）
+                var start = Math.Max(0, idx - 60);
+                var length = Math.Min(textContent.Length - start, query.Length + 120);
+                var snippet = textContent.Substring(start, length);
+                if (start > 0) snippet = "..." + snippet;
+                if (start + length < textContent.Length) snippet += "...";
+
+                results.Add(new SearchResult
+                {
+                    FileInfo = file,
+                    Snippet = snippet,
+                    MatchStart = idx - start + (start > 0 ? 3 : 0),
+                    MatchLength = query.Length,
+                });
+
+                if (results.Count >= maxResults) break;
+            }
+            catch { }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// 简易标题/标签搜索。
     /// </summary>
     public List<VaultFileInfo> Search(string query)
     {

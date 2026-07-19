@@ -148,13 +148,13 @@
                         </Grid>
                     </Border>
 
-                    <!-- 搜索框 -->
+                    <!-- 搜索框 + 搜索结果下拉 -->
                     <Border Grid.Row="1" Padding="8,8,8,4">
                         <Grid>
                             <TextBox x:Name="SearchBox"
                                      Text="{Binding Sidebar.SearchText, UpdateSourceTrigger=PropertyChanged}"
                                      Background="{StaticResource BackgroundBrush}" Padding="8,6" FontSize="12" />
-                            <TextBlock Text="🔍 搜索文件或标签..." Foreground="{StaticResource TextMutedBrush}" 
+                            <TextBlock Text="🔍 搜索文件内容..." Foreground="{StaticResource TextMutedBrush}" 
                                        FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -167,6 +167,42 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
+                            <!-- 搜索结果下拉 -->
+                            <Popup x:Name="SearchPopup" Placement="Bottom" 
+                                   PlacementTarget="{Binding ElementName=SearchBox}"
+                                   StaysOpen="False" Width="{Binding ActualWidth, ElementName=SearchBox}"
+                                   MaxHeight="320" AllowsTransparency="True">
+                                <Border Background="{StaticResource SurfaceBrush}" 
+                                        BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
+                                        CornerRadius="0,0,6,6" Padding="4">
+                                    <ListBox ItemsSource="{Binding Sidebar.SearchResults}"
+                                             Background="Transparent" BorderThickness="0"
+                                             MaxHeight="300"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             MouseDoubleClick="SearchResult_DoubleClick">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Padding="6,5" Margin="0,1" CornerRadius="4"
+                                                        Background="Transparent">
+                                                    <StackPanel>
+                                                        <TextBlock FontSize="11.5" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextBrush}"
+                                                                   TextTrimming="CharacterEllipsis">
+                                                            <Run Text="{Binding FileInfo.Title}" />
+                                                            <Run Text=" — " Foreground="{StaticResource TextMutedBrush}" />
+                                                            <Run Text="{Binding FileInfo.RelativePath}" Foreground="{StaticResource TextDimBrush}" FontSize="10.5" />
+                                                        </TextBlock>
+                                                        <TextBlock FontSize="11" Foreground="{StaticResource TextDimBrush}"
+                                                                   Text="{Binding Snippet}"
+                                                                   TextWrapping="Wrap" Margin="0,2,0,0"
+                                                                   TextTrimming="CharacterEllipsis" MaxHeight="36" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </Border>
+                            </Popup>
                         </Grid>
                     </Border>
 
@@ -201,6 +237,8 @@
                                 <ContextMenu>
                                     <MenuItem Header="📄 在此新建 HTML" Click="MenuNewFile_Click" />
                                     <MenuItem Header="📂 在此新建子文件夹" Click="MenuNewFolder_Click" />
+                                    <Separator />
+                                    <MenuItem Header="🔍 在文件夹中搜索" Click="MenuSearchFolder_Click" />
                                     <Separator />
                                     <MenuItem Header="🗑️ 删除" Click="MenuDelete_Click" />
                                 </ContextMenu>

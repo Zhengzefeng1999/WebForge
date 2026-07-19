@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using WebForge.Core.Models;
+using WebForge.Core.Services;
 
 namespace WebForge.App.ViewModels;
 
@@ -40,8 +41,29 @@ public class SidebarViewModel : ViewModelBaseWithCommands
         set
         {
             if (SetProperty(ref _searchText, value))
+            {
+                FilterFiles();
+                OnSearchTextChanged?.Invoke(value);
+            }
+        }
+    }
+
+    private string? _searchFolderScope;
+    public string? SearchFolderScope
+    {
+        get => _searchFolderScope;
+        set
+        {
+            if (SetProperty(ref _searchFolderScope, value))
                 FilterFiles();
         }
+    }
+
+    private ObservableCollection<SearchResult> _searchResults = [];
+    public ObservableCollection<SearchResult> SearchResults
+    {
+        get => _searchResults;
+        set => SetProperty(ref _searchResults, value);
     }
 
     private ObservableCollection<TagEntry> _tags = [];
@@ -65,9 +87,11 @@ public class SidebarViewModel : ViewModelBaseWithCommands
     public event Action<string>? FileSelected;
     public event Action<string?>? TagFilterChanged;
     public event Action? FileTreeUpdated;
+    public event Action<string>? OnSearchTextChanged;
 
     private List<VaultFileInfo> _allFiles = [];
     private string? _vaultPath;
+    private VaultService? _vaultService;
 
     public RelayCommand? NewFolderCommand { get; }
     public RelayCommand? NewFileInFolderCommand { get; }
@@ -79,13 +103,38 @@ public class SidebarViewModel : ViewModelBaseWithCommands
 
     public RelayCommand ClearSearchCommand { get; }
 
-    public void LoadFiles(List<VaultFileInfo> files, string? vaultPath = null)
+    public void LoadFiles(List<VaultFileInfo> files, string? vaultPath = null, VaultService? vaultService = null)
     {
         _allFiles = files;
         _vaultPath = vaultPath;
+        _vaultService = vaultService;
         RebuildTags(files);
         BuildTree(files);
         FileTreeUpdated?.Invoke();
+    }
+
+    /// <summary>
+    /// 执行内容搜索（带片段和高亮）。
+    /// </summary>
+    public void SearchContent(string query)
+    {
+        if (_vaultService == null || string.IsNullOrWhiteSpace(query))
+        {
+            SearchResults = new ObservableCollection<SearchResult>();
+            return;
+        }
+        var results = _vaultService.SearchContent(query, _searchFolderScope, maxResults: 15);
+        SearchResults = new ObservableCollection<SearchResult>(results);
+    }
+
+    /// <summary>
+    /// 设置搜索范围到指定文件夹。
+    /// </summary>
+    public void SetSearchScope(string? folderPath)
+    {
+        SearchFolderScope = folderPath;
+        SearchText = "";
+        SearchResults = new ObservableCollection<SearchResult>();
     }
 
     /// <summary>
