@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 using WebForge.App.Services;
 using WebForge.App.ViewModels;
@@ -203,7 +204,9 @@ public partial class MainWindow : Window
 
             var fullPath = _viewModel.Vault.GetFullPath(relativePath);
             Directory.CreateDirectory(fullPath);
+            var expanded = GetExpandedPaths();
             _viewModel.RefreshFileTree();
+            RestoreExpandedPaths(expanded);
             UpdateFileTreeVisibility();
             _viewModel.Git?.MarkDirty();
             _viewModel.StatusText = $"📂 已创建: {relativePath}";
@@ -241,7 +244,9 @@ public partial class MainWindow : Window
             Path.GetFileNameWithoutExtension(fileName));
 
         _viewModel.Vault.CreateHtml(relativePath, template, meta);
+        var expanded2 = GetExpandedPaths();
         _viewModel.RefreshFileTree();
+        RestoreExpandedPaths(expanded2);
         UpdateFileTreeVisibility();
         _viewModel.Git?.MarkDirty();
         _viewModel.StatusText = $"📄 已创建: {relativePath}";
@@ -282,7 +287,9 @@ public partial class MainWindow : Window
             }
 
             _viewModel.Editor.Clear();
+            var expanded3 = GetExpandedPaths();
             _viewModel.RefreshFileTree();
+            RestoreExpandedPaths(expanded3);
             UpdateFileTreeVisibility();
             _viewModel.Git?.MarkDirty();
             _viewModel.StatusText = $"🗑️ 已删除: {targetName}";
@@ -340,12 +347,11 @@ public partial class MainWindow : Window
 
     private void FileTree_DragOver(object sender, DragEventArgs e)
     {
-        // 内部拖拽（移动文件）
         if (e.Data.GetDataPresent("WebForgeFile"))
         {
-            // 找到鼠标悬停的目标节点
             var targetNode = GetTargetNode(e.OriginalSource as DependencyObject);
-            if (targetNode != null && targetNode.IsDirectory && targetNode != _draggedNode)
+            // 允许拖到文件夹上，也允许拖到空白处（移到根目录）
+            if (targetNode == null || targetNode.IsDirectory)
             {
                 e.Effects = DragDropEffects.Move;
             }
@@ -357,7 +363,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 外部拖拽（导入文件）
         if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.Copy;
@@ -374,33 +379,42 @@ public partial class MainWindow : Window
             if (draggedNode == null || _viewModel.Vault == null) return;
 
             var targetNode = GetTargetNode(e.OriginalSource as DependencyObject);
-            if (targetNode == null || !targetNode.IsDirectory || targetNode == draggedNode) return;
+            // targetNode 为 null 或非目录 → 移到根目录
+            var targetDir = (targetNode != null && targetNode.IsDirectory) ? targetNode.RelativePath : "";
+            
+            // 不能移到自己里面
+            if (targetNode == draggedNode) return;
+            if (draggedNode.IsDirectory && !string.IsNullOrEmpty(targetDir) && targetDir.StartsWith(draggedNode.RelativePath + "/"))
+                return;
 
             try
             {
                 var fileName = Path.GetFileName(draggedNode.RelativePath);
-                var newRelativePath = targetNode.RelativePath + "/" + fileName;
+                var newRelativePath = string.IsNullOrEmpty(targetDir) ? fileName : targetDir + "/" + fileName;
+
+                if (draggedNode.RelativePath == newRelativePath) return;
 
                 if (draggedNode.IsDirectory)
                 {
-                    // 移动整个文件夹
                     var oldFull = _viewModel.Vault.GetFullPath(draggedNode.RelativePath);
                     var newFull = _viewModel.Vault.GetFullPath(newRelativePath);
                     if (Directory.Exists(oldFull) && !Directory.Exists(newFull))
-                    {
                         Directory.Move(oldFull, newFull);
-                    }
                 }
                 else
                 {
-                    // 移动单个文件
                     _viewModel.Vault.MoveFile(draggedNode.RelativePath, newRelativePath);
                 }
 
+                var destLabel = string.IsNullOrEmpty(targetDir) ? "Vault 根目录" : targetNode!.Name;
+                
+                // 保存展开状态再刷新
+                var expandedPaths = GetExpandedPaths();
                 _viewModel.RefreshFileTree();
+                RestoreExpandedPaths(expandedPaths);
                 UpdateFileTreeVisibility();
                 _viewModel.Git?.MarkDirty();
-                _viewModel.StatusText = $"📦 已移动 → {targetNode.Name}";
+                _viewModel.StatusText = $"📦 已移动 → {destLabel}";
             }
             catch (Exception ex)
             {
@@ -409,7 +423,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 外部拖拽：导入文件 → 委托给原来的处理
         Sidebar_Drop(sender, e);
     }
 
@@ -425,6 +438,69 @@ public partial class MainWindow : Window
             element = VisualTreeHelper.GetParent(element);
         }
         return null;
+    }
+
+    /// <summary>
+    /// 保存当前树中展开的文件夹路径。
+    /// </summary>
+    private HashSet<string> GetExpandedPaths()
+    {
+        var paths = new HashSet<string>();
+        foreach (var item in FileTree.Items)
+        {
+            if (item is VaultTreeNode node)
+                CollectExpanded(FileTree.ItemContainerGenerator.ContainerFromItem(item) as TreeViewItem, node, paths);
+        }
+        return paths;
+    }
+
+    private void CollectExpanded(TreeViewItem? tvi, VaultTreeNode node, HashSet<string> paths)
+    {
+        if (tvi == null || !node.IsDirectory) return;
+        if (tvi.IsExpanded) paths.Add(node.RelativePath);
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var child = node.Children[i];
+            if (child.IsDirectory)
+                CollectExpanded(tvi.ItemContainerGenerator.ContainerFromIndex(i) as TreeViewItem, child, paths);
+        }
+    }
+
+    /// <summary>
+    /// 恢复树的展开状态（延迟到布局完成后执行）。
+    /// </summary>
+    private void RestoreExpandedPaths(HashSet<string> paths)
+    {
+        if (paths.Count == 0) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            foreach (var item in FileTree.Items)
+            {
+                if (item is VaultTreeNode node)
+                    RestoreExpanded(FileTree.ItemContainerGenerator.ContainerFromItem(item) as TreeViewItem, node, paths);
+            }
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void RestoreExpanded(TreeViewItem? tvi, VaultTreeNode node, HashSet<string> paths)
+    {
+        if (tvi == null || !node.IsDirectory) return;
+        if (paths.Contains(node.RelativePath))
+        {
+            tvi.IsExpanded = true;
+            // 强制生成子项容器
+            tvi.UpdateLayout();
+        }
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var child = node.Children[i];
+            if (child.IsDirectory)
+            {
+                var childTvi = tvi.ItemContainerGenerator.ContainerFromIndex(i) as TreeViewItem;
+                if (childTvi != null)
+                    RestoreExpanded(childTvi, child, paths);
+            }
+        }
     }
 
     // ═══════ 视图模式 ═══════
