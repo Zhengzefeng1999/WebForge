@@ -100,7 +100,7 @@
                                 Style="{StaticResource ToolBarButtonStyle}">⬆ Push</Button>
 
                         <!-- 抓取 -->
-                        <Button Command="{Binding ScrapeUrlCommand}" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,0,0"
+                        <Button x:Name="BtnScrape" Click="BtnScrape_Click" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,0,0"
                                 Style="{StaticResource ToolBarButtonStyle}">🔗 抓取</Button>
                     </StackPanel>
 

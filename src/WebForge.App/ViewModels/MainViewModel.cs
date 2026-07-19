@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows;
 using WebForge.Core.Models;
 using WebForge.Core.Services;
@@ -74,7 +75,6 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand NewFileCommand { get; }
     public RelayCommand SaveFileCommand { get; }
     public RelayCommand DeleteFileCommand { get; }
-    public RelayCommand ScrapeUrlCommand { get; }
     public RelayCommand PushCommand { get; }
     public RelayCommand PullCommand { get; }
     public RelayCommand ToggleLayoutCommand { get; }
@@ -85,7 +85,6 @@ public class MainViewModel : ViewModelBaseWithCommands
         NewFileCommand = CreateCommand(NewFile);
         SaveFileCommand = CreateCommand(SaveFile);
         DeleteFileCommand = CreateCommand(DeleteFile);
-        ScrapeUrlCommand = CreateCommand(ScrapeUrl);
         PushCommand = CreateCommand(async () => await PushAsync(), () => _git?.IsConfigured ?? false);
         PullCommand = CreateCommand(async () => await PullAsync(), () => _git?.IsConfigured ?? false);
         ToggleLayoutCommand = CreateCommand(ToggleLayout);
@@ -254,13 +253,64 @@ public class MainViewModel : ViewModelBaseWithCommands
 
     // ═══════ 抓取 ═══════
 
-    public void ScrapeUrl()
+    public async Task ScrapeUrlAsync(string url)
     {
         if (_vault == null) return;
 
-        // TODO: 弹出 URL 输入对话框
-        // 此处先用占位
-        StatusText = "抓取功能需要在 UI 中实现 URL 输入框";
+        StatusText = "⏳ 正在抓取网页...";
+
+        try
+        {
+            var scraper = new WebForge.Core.Services.ScraperService();
+            var result = await scraper.ScrapeAsync(url);
+
+            if (!result.Success)
+            {
+                StatusText = $"❌ 抓取失败: {result.Error}";
+                MessageBox.Show($"抓取失败:\n{result.Error}", "WebForge", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            var title = string.IsNullOrWhiteSpace(result.Title) ? "未命名页面" : result.Title;
+            var safeName = SanitizeFileName(title);
+            
+            // 放入当前选中的文件夹
+            var targetDir = GetSelectedFolder();
+            var path = string.IsNullOrEmpty(targetDir)
+                ? $"{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.html"
+                : $"{targetDir}/{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.html";
+
+            var meta = HtmlDocumentMeta.CreateDefault(title);
+            meta.SourceUrl = url;
+
+            _vault.CreateHtml(path, result.Html, meta);
+            RefreshFileTree();
+            _git?.MarkDirty();
+            StatusText = $"✅ 已抓取: {title}";
+            OpenFile(path);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"❌ 抓取失败: {ex.Message}";
+        }
+    }
+
+    private string GetSelectedFolder()
+    {
+        var selected = Sidebar.SelectedNode;
+        if (selected != null)
+        {
+            if (selected.IsDirectory) return selected.RelativePath;
+            return Path.GetDirectoryName(selected.RelativePath)?.Replace('\\', '/') ?? "";
+        }
+        return "";
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var safe = new string(name.Where(c => !invalid.Contains(c)).ToArray());
+        return string.IsNullOrWhiteSpace(safe) ? "untitled" : safe.Trim()[..Math.Min(safe.Trim().Length, 60)];
     }
 
     // ═══════ Git 操作 ═══════

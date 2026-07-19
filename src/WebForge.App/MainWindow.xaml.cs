@@ -567,6 +567,28 @@ public partial class MainWindow : Window
         }
     }
 
+    // ═══════ 网页抓取 ═══════
+
+    private async void BtnScrape_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Vault == null)
+        {
+            _viewModel.StatusText = "❌ 请先打开 Vault";
+            return;
+        }
+
+        var url = Microsoft.VisualBasic.Interaction.InputBox(
+            "输入要抓取的网页 URL：\n（会将 CSS 和图片内联为单个 HTML 文件）",
+            "网页抓取", "https://");
+
+        if (string.IsNullOrWhiteSpace(url) || url == "https://") return;
+
+        if (!url.StartsWith("http://") && !url.StartsWith("https://"))
+            url = "https://" + url;
+
+        await _viewModel.ScrapeUrlAsync(url);
+    }
+
     // ═══════ 视图模式 ═══════
 
     /// <summary>
