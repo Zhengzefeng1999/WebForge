@@ -74,7 +74,7 @@
   <h1>⛏️ Web<span>Forge</span></h1>
   <p>HTML 收藏管理器 · 把网页锻造成你的知识利器</p>
   <div>
-    <span class="badge"><span class="dot dot-green"></span> v0.1.0</span>
+    <span class="badge"><span class="dot dot-green"></span> v2.0</span>
     <span class="badge"><span class="dot dot-blue"></span> 本地优先 · GitHub 同步</span>
   </div>
 </header>
@@ -104,6 +104,8 @@
   <tr><td><kbd>Delete</kbd></td><td>删除选中项</td></tr>
   <tr><td><kbd>Ctrl+Shift+P</kbd></td><td>Push 到 GitHub</td></tr>
   <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>从 GitHub Pull</td></tr>
+  <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>提交变更（手动 Commit）</td></tr>
+  <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>查看提交历史</td></tr>
 </table>
 
 <!-- ═══ Vault & 文件管理 ═══ -->
@@ -160,11 +162,25 @@
   <li>保存后自动验证，配置写入 Vault，<strong>重开软件自动恢复</strong></li>
 </ol>
 
+<h3>手动提交</h3>
+<p>除了自动提交，也可以<strong>手动写提交消息</strong>：点击工具栏 <strong>📝 提交</strong>（<kbd>Ctrl+Shift+C</kbd>），查看变更文件列表，输入提交信息，确认提交。</p>
+
+<h3>提交历史</h3>
+<p>点击 <strong>📜 历史</strong>（<kbd>Ctrl+Shift+H</kbd>）查看完整提交记录：SHA、作者、时间、消息。</p>
+
+<h3>冲突处理</h3>
+<p>Pull 时如果远程和本地修改了同一文件，会自动弹出冲突提示：</p>
+<ul style="margin:8px 0 8px 20px;color:var(--dim)">
+  <li><strong>确定</strong>：保留冲突标记手动编辑解决</li>
+  <li><strong>取消</strong>：放弃本次合并，恢复到合并前状态</li>
+</ul>
+<div class="warn">建议先 Pull → 手动 Commit → Push，不要用 --force！</div>
+
 <h3>日常使用</h3>
 <ul style="margin:8px 0 8px 20px;color:var(--dim)">
-  <li>保存文件 → 自动 commit（5 秒延迟）</li>
-  <li>打开 Vault → 自动 pull（可关闭）</li>
-  <li>手动：<kbd>Ctrl+Shift+P</kbd> Push / <kbd>Ctrl+Shift+L</kbd> Pull</li>
+  <li>打开 Vault 前先 <kbd>Ctrl+Shift+L</kbd> Pull，改完后 Commit 再 Push</li>
+  <li>手动提交：<kbd>Ctrl+Shift+C</kbd>，写自定义消息</li>
+  <li>查看历史：<kbd>Ctrl+Shift+H</kbd></li>
 </ul>
 
 <h3>多设备同步</h3>
@@ -173,7 +189,23 @@
 
 <div class="warn">Token 用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code>，仅当前用户可解密，绝不提交到 GitHub。</div>
 
+<!-- ═══ 主题 ═══ -->
+<h2>主题切换</h2>
+<p>工具栏 <strong>🎨 主题</strong> 按钮循环切换 6 套配色，选择自动记住：</p>
+
+<div class="card-grid">
+  <div class="card"><div class="icon">🌙</div><h4>极光暗夜</h4><p>深蓝黑底 + 蓝紫高亮</p></div>
+  <div class="card"><div class="icon">☀️</div><h4>极光亮色</h4><p>纯白底 + 蓝紫高亮</p></div>
+  <div class="card"><div class="icon">☕</div><h4>莫兰迪米白</h4><p>暖米白纸色 + 灰玫瑰</p></div>
+  <div class="card"><div class="icon">🌑</div><h4>莫兰迪暗调</h4><p>暖灰黑底 + 灰玫瑰</p></div>
+  <div class="card"><div class="icon">🌲</div><h4>森系</h4><p>暗绿底 + 翡翠绿</p></div>
+  <div class="card"><div class="icon">🌅</div><h4>日落暖橙</h4><p>暗红底 + 暖橙高亮</p></div>
+</div>
+
+<div class="tip">莫兰迪色系低饱和、不刺眼，适合长时间使用。</div>
+
 <!-- ═══ 扩展 ═══ -->
+<h2>浏览器扩展</h2> -->
 <h2>浏览器扩展</h2>
 <ol class="steps">
   <li>Chrome/Edge 打开 <code>chrome://extensions</code></li>
@@ -204,7 +236,7 @@
 </div>
 
 <footer>
-  <p>⛏️ WebForge v0.1.0 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
+  <p>⛏️ WebForge v2.0 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
   <p style="margin-top:6px">本地优先 · 纯文本 · 开源免费</p>
 </footer>
 
