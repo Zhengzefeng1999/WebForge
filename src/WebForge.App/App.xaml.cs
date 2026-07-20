@@ -23,13 +23,27 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (s, args) =>
         {
             var ex = args.ExceptionObject as Exception;
-            MessageBox.Show($"未处理的异常:\n{ex?.Message}", "WebForge Error",
+            var msg = $"未处理的异常:\n{ex?.Message}\n\n类型: {ex?.GetType().FullName}\n\n堆栈:\n{ex?.StackTrace}";
+            if (ex?.InnerException != null)
+                msg += $"\n\n内部异常:\n{ex.InnerException.Message}\n{ex.InnerException.StackTrace}";
+            MessageBox.Show(msg, "WebForge Error - Unhandled",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         };
 
         DispatcherUnhandledException += (s, args) =>
         {
-            MessageBox.Show($"UI 异常:\n{args.Exception.Message}", "WebForge Error",
+            var ex = args.Exception;
+            var msg = $"UI 异常:\n{ex.Message}\n\n类型: {ex.GetType().FullName}\n\n堆栈:\n{ex.StackTrace}";
+            // 递归收集所有内部异常
+            var inner = ex.InnerException;
+            int level = 1;
+            while (inner != null)
+            {
+                msg += $"\n\n内部异常 [{level}]:\n{inner.Message}\n{inner.StackTrace}";
+                inner = inner.InnerException;
+                level++;
+            }
+            MessageBox.Show(msg, "WebForge Error - UI",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             args.Handled = true;
         };
