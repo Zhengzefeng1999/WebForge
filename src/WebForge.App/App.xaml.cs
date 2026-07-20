@@ -60,7 +60,7 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>
-    /// 应用指定主题。替换 Styles.xaml 内部的 MergedDictionaries[0]。
+    /// 应用指定主题。替换 App.Resources.MergedDictionaries[0]。
     /// </summary>
     public static void ApplyTheme(int index)
     {
@@ -69,19 +69,14 @@ public partial class App : System.Windows.Application
         try
         {
             var themePath = $"Themes/{ThemeFiles[index]}";
-            var appResources = Current.Resources;
-
-            // App.Resources → MergedDictionaries[0] = Styles.xaml
-            // Styles.xaml → MergedDictionaries[0] = 主题颜色字典
-            var stylesDict = appResources.MergedDictionaries[0] as ResourceDictionary;
-            if (stylesDict != null && stylesDict.MergedDictionaries.Count > 0)
+            var dict = Current.Resources.MergedDictionaries;
+            if (dict.Count > 0)
             {
-                stylesDict.MergedDictionaries[0] = new ResourceDictionary
+                dict[0] = new ResourceDictionary
                 {
                     Source = new Uri(themePath, UriKind.RelativeOrAbsolute)
                 };
             }
-
             CurrentThemeIndex = index;
         }
         catch

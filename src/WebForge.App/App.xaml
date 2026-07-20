@@ -6,11 +6,10 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <!-- 共享样式（内部 MergedDictionaries 加载默认主题颜色） -->
-                <ResourceDictionary Source="Themes/Styles.xaml" />
+                <!-- 主题（完整自包含：颜色 + 样式），运行时替换此字典切换主题 -->
+                <ResourceDictionary Source="Themes/AuroraDark.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- 值转换器 -->
             <local:BoolToVisibilityConverter x:Key="BoolToVisibility" />
             <local:ColorToBrushConverter x:Key="ColorToBrush" />
         </ResourceDictionary>
