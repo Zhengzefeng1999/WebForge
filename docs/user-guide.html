@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebForge 使用手册</title>
+<title>WebForge 使用手册 v2.0</title>
 <style>
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
   :root{--bg:#1a1b26;--surface:#24283b;--surface2:#2f3347;--border:#3b4261;
@@ -95,24 +95,30 @@
 <div class="tip">Win11 开箱即用。Win10 需装 <a href="https://go.microsoft.com/fwlink/p/?LinkId=2124703">WebView2 Runtime</a>。</div>
 
 <!-- ═══ 快捷键 ═══ -->
-<h2>快捷键</h2>
+<h2>快捷键速查</h2>
 <table>
   <tr><th>快捷键</th><th>功能</th></tr>
   <tr><td><kbd>Ctrl+O</kbd></td><td>打开 Vault</td></tr>
   <tr><td><kbd>Ctrl+N</kbd></td><td>新建 HTML</td></tr>
   <tr><td><kbd>Ctrl+S</kbd></td><td>保存</td></tr>
   <tr><td><kbd>Delete</kbd></td><td>删除选中项</td></tr>
+  <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>手动提交（Commit）</td></tr>
+  <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>查看提交历史</td></tr>
   <tr><td><kbd>Ctrl+Shift+P</kbd></td><td>Push 到 GitHub</td></tr>
   <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>从 GitHub Pull</td></tr>
-  <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>提交变更（手动 Commit）</td></tr>
-  <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>查看提交历史</td></tr>
 </table>
 
 <!-- ═══ Vault & 文件管理 ═══ -->
 <h2>Vault 与文件管理（仿 Obsidian）</h2>
 
 <h3>文件夹树</h3>
-<p>左侧面板展示 Vault 的完整目录结构：<strong>文件夹 = 分类，HTML 文件 = 笔记</strong>。空文件夹也会显示，方便预建分类结构。</p>
+<p>左侧面板展示 Vault 的完整目录结构：<strong>文件夹 = 分类，HTML 文件 = 笔记</strong>。系统目录（<code>_templates</code>、<code>.webforge</code>）自动隐藏。</p>
+
+<h3>展开/折叠箭头</h3>
+<p>有子节点的文件夹显示 <strong>▶ 箭头</strong>，点击展开为 ▼，再点击折叠。叶子文件不显示箭头。鼠标悬浮箭头变蓝色高亮。</p>
+
+<h3>水平滚动条</h3>
+<p>文件名过长时自动出现<strong>水平滚动条</strong>，不再截断为 <code>...</code>，可以左右滑动查看完整路径和文件名。垂直方向同样有滚动条。</p>
 
 <h3>拖拽移动</h3>
 <p>在文件树中<strong>直接拖动</strong>文件或文件夹到目标文件夹上，即可移动归类：</p>
@@ -122,15 +128,27 @@
    📄 API.html             📄 API.html
                      📄 Grid.html  ← 从外部拖入</code></pre>
 
+<h3>多标签页</h3>
+<p>编辑器支持同时打开多个 HTML 文件，顶部标签栏显示文件名 + ✕ 关闭按钮。点击左侧文件打开新标签或切换到已有标签。</p>
+
 <h3>右键菜单</h3>
 <table>
   <tr><th>操作</th><th>效果</th></tr>
   <tr><td>📄 在此新建 HTML</td><td>在选中文件夹内创建空白页面</td></tr>
   <tr><td>📂 在此新建子文件夹</td><td>在选中文件夹内创建子目录</td></tr>
+  <tr><td>🔍 在此文件夹中搜索</td><td>限定搜索范围到该文件夹</td></tr>
   <tr><td>🗑️ 删除</td><td>删除文件或文件夹（含内容）</td></tr>
 </table>
 
 <div class="warn">删除文件夹会递归删除所有文件，操作前有确认提示。</div>
+
+<!-- ═══ 全文搜索 ═══ -->
+<h2>全文搜索</h2>
+<p>搜索 HTML 文件正文内容（去除标签后），显示匹配片段（前后各 60 字符）：</p>
+<pre><code>搜索：flexbox
+→ layout.html  …使用 Flexbox 布局可以轻松实现…  (第 42 行)
+→ css-tips.html …搭配 Flexbox 和 Grid 能解决…  (第 18 行)</code></pre>
+<p>结果下拉显示<strong>文件名和匹配片段</strong>，双击打开。右键文件夹可限定搜索范围。</p>
 
 <!-- ═══ 视图切换 ═══ -->
 <h2>视图切换</h2>
@@ -151,6 +169,37 @@
 <h2>Monaco 编辑器</h2>
 <p>内置 VS Code 同款编辑器：HTML/CSS/JS 语法高亮、自动补全、Emmet、代码折叠、多光标、MiniMap。</p>
 
+<div class="warn">另一台设备 clone 后 Monaco Editor 不存在（已加入 .gitignore），编译前需先运行 <code>scripts\setup-monaco.bat</code> 下载。编译时若缺失会直接报错提示。</div>
+
+<!-- ═══ 主题系统 ═══ -->
+<h2>主题系统</h2>
+
+<p>工具栏点击 <strong>🎨 主题</strong> 按钮循环切换，选择自动记住，下次启动恢复。</p>
+
+<table>
+  <tr><th>主题</th><th>类型</th><th>风格</th></tr>
+  <tr><td>🌙 极光暗夜</td><td>暗色</td><td>深蓝黑底 + 蓝紫高亮（默认）</td></tr>
+  <tr><td>☀️ 极光亮色</td><td>亮色</td><td>纯白底 + 蓝紫高亮</td></tr>
+  <tr><td>☕ 莫兰迪米白</td><td>亮色</td><td>暖米白底 + 灰玫瑰，低饱和高级感</td></tr>
+  <tr><td>🌙 莫兰迪暗调</td><td>暗色</td><td>暖灰黑底 + 暗调灰玫瑰</td></tr>
+  <tr><td>🌲 森系</td><td>暗色</td><td>暗绿底 + 翡翠绿高亮</td></tr>
+  <tr><td>🌅 日落暖橙</td><td>暗色</td><td>暗红底 + 暖橙高亮</td></tr>
+</table>
+
+<h3>莫兰迪色系</h3>
+<p>灵感来自意大利画家 Giorgio Morandi：所有颜色混入灰度，<strong>低饱和度、柔和高级、不刺眼</strong>。即使冷色也带暖灰底色，长时间使用不疲劳。</p>
+
+<h3>架构</h3>
+<pre><code>Themes/
+├── AuroraDark.xaml   ← 极光暗夜颜色
+├── AuroraLight.xaml  ← 极光亮色颜色
+├── MorandiLight.xaml ← 莫兰迪米白颜色
+├── MorandiDark.xaml  ← 莫兰迪暗调颜色
+├── Forest.xaml       ← 森系颜色
+├── Sunset.xaml       ← 日落暖橙颜色
+└── Styles.xaml       ← 共享控件模板（所有主题共用）</code></pre>
+<p>切换时只替换颜色字典，样式不动，瞬间生效。</p>
+
 <!-- ═══ GitHub 同步 ═══ -->
 <h2>GitHub 同步</h2>
 
@@ -159,53 +208,37 @@
   <li>GitHub 创建<strong>空仓库</strong>（不要勾选 README）</li>
   <li>Settings → Developer settings → Tokens (classic) → 勾选 <code>repo</code> → 生成复制</li>
   <li>WebForge 工具栏 <strong>🔧 配置 Git</strong> → 填入仓库地址 + Token</li>
-  <li>保存后自动验证，配置写入 Vault，<strong>重开软件自动恢复</strong></li>
+  <li>保存后自动验证，配置持久化到 <code>.webforge/</code>（Token 加密存储），<strong>重开软件自动恢复</strong></li>
 </ol>
 
-<h3>手动提交</h3>
-<p>除了自动提交，也可以<strong>手动写提交消息</strong>：点击工具栏 <strong>📝 提交</strong>（<kbd>Ctrl+Shift+C</kbd>），查看变更文件列表，输入提交信息，确认提交。</p>
+<h3>日常操作</h3>
+<table>
+  <tr><th>操作</th><th>快捷键</th><th>说明</th></tr>
+  <tr><td>Pull</td><td><kbd>Ctrl+Shift+L</kbd></td><td>拉取远程更新，自动合并</td></tr>
+  <tr><td>Commit</td><td><kbd>Ctrl+Shift+C</kbd></td><td>手动提交，查看变更文件列表，自定义消息</td></tr>
+  <tr><td>Push</td><td><kbd>Ctrl+Shift+P</kbd></td><td>推送到 GitHub</td></tr>
+  <tr><td>历史</td><td><kbd>Ctrl+Shift+H</kbd></td><td>查看分支名、提交总数、每条提交的消息/作者/时间/SHA</td></tr>
+</table>
 
-<h3>提交历史</h3>
-<p>点击 <strong>📜 历史</strong>（<kbd>Ctrl+Shift+H</kbd>）查看完整提交记录：SHA、作者、时间、消息。</p>
+<h3>手动提交</h3>
+<p>点击工具栏「📝 提交」或 <kbd>Ctrl+Shift+C</kbd>，弹出对话框显示<strong>所有变更文件列表</strong>。可自定义提交消息，或点击快捷按钮（更新文件 / 修复问题 / 添加新功能 / 抓取网页）。</p>
 
 <h3>冲突处理</h3>
-<p>Pull 时如果远程和本地修改了同一文件，会自动弹出冲突提示：</p>
+<p>Pull 时如果远程和本地修改了同一文件，自动弹出冲突提示，列出所有冲突文件：</p>
 <ul style="margin:8px 0 8px 20px;color:var(--dim)">
-  <li><strong>确定</strong>：保留冲突标记手动编辑解决</li>
+  <li><strong>确定</strong>：保留冲突标记（<code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> / <code>=======</code> / <code>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</code>），在编辑器中手动编辑解决</li>
   <li><strong>取消</strong>：放弃本次合并，恢复到合并前状态</li>
-</ul>
-<div class="warn">建议先 Pull → 手动 Commit → Push，不要用 --force！</div>
-
-<h3>日常使用</h3>
-<ul style="margin:8px 0 8px 20px;color:var(--dim)">
-  <li>打开 Vault 前先 <kbd>Ctrl+Shift+L</kbd> Pull，改完后 Commit 再 Push</li>
-  <li>手动提交：<kbd>Ctrl+Shift+C</kbd>，写自定义消息</li>
-  <li>查看历史：<kbd>Ctrl+Shift+H</kbd></li>
 </ul>
 
 <h3>多设备同步</h3>
 <pre><code>电脑 A ←→ GitHub ←→ 电脑 B
- (Push/Pull)       (Push/Pull)</code></pre>
+ (Pull/Push)       (Pull/Push)</code></pre>
 
-<div class="warn">Token 用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code>，仅当前用户可解密，绝不提交到 GitHub。</div>
+<div class="warn">Token 用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code>，RemoteUrl + Branch 存在 <code>.webforge/.git-config.json</code>。两份文件均在 .gitignore 中排除，绝不提交到 GitHub。</div>
 
-<!-- ═══ 主题 ═══ -->
-<h2>主题切换</h2>
-<p>工具栏 <strong>🎨 主题</strong> 按钮循环切换 6 套配色，选择自动记住：</p>
-
-<div class="card-grid">
-  <div class="card"><div class="icon">🌙</div><h4>极光暗夜</h4><p>深蓝黑底 + 蓝紫高亮</p></div>
-  <div class="card"><div class="icon">☀️</div><h4>极光亮色</h4><p>纯白底 + 蓝紫高亮</p></div>
-  <div class="card"><div class="icon">☕</div><h4>莫兰迪米白</h4><p>暖米白纸色 + 灰玫瑰</p></div>
-  <div class="card"><div class="icon">🌑</div><h4>莫兰迪暗调</h4><p>暖灰黑底 + 灰玫瑰</p></div>
-  <div class="card"><div class="icon">🌲</div><h4>森系</h4><p>暗绿底 + 翡翠绿</p></div>
-  <div class="card"><div class="icon">🌅</div><h4>日落暖橙</h4><p>暗红底 + 暖橙高亮</p></div>
-</div>
-
-<div class="tip">莫兰迪色系低饱和、不刺眼，适合长时间使用。</div>
+<div class="warn">多设备使用：另一台设备上传前<strong>必须先 Pull 再 Push</strong>，否则会覆盖远程仓库。冲突时需手动解决合并冲突。不要用 <code>--force</code>。</div>
 
 <!-- ═══ 扩展 ═══ -->
-<h2>浏览器扩展</h2> -->
 <h2>浏览器扩展</h2>
 <ol class="steps">
   <li>Chrome/Edge 打开 <code>chrome://extensions</code></li>
@@ -224,8 +257,17 @@
 <h4>Q: 源码不显示？</h4>
 <p>等状态栏变成「✅ 就绪」后再操作。首次启动 WebView2 需要几秒初始化。</p>
 
+<h4>Q: 另一台设备编译后编辑器空白？</h4>
+<p>Monaco Editor 不纳入 Git。clone 后先运行 <code>scripts\setup-monaco.bat</code> 下载。</p>
+
+<h4>Q: 关闭 exe 后 Git 配置丢失？</h4>
+<p>v2.0 已修复。配置持久化到 <code>.webforge/.git-config.json</code>（RemoteUrl + Branch）和 <code>.webforge/.git-credentials</code>（Token 加密），重启自动恢复。</p>
+
 <h4>Q: Push 报错？</h4>
 <p>常见原因：① 没先 commit（WebForge 会自动处理）② Token 权限不够（需勾选 repo）③ 网络问题。</p>
+
+<h4>Q: 怎么切换主题？</h4>
+<p>工具栏点击「🎨 主题」循环切换 6 套主题（极光暗夜/亮色、莫兰迪米白/暗调、森系、日落暖橙）。选择自动记住。</p>
 
 <h4>Q: 怎么发给别人？</h4>
 <p>直接发 <code>WebForge.exe</code>（106MB），对方双击即用。</p>
@@ -237,7 +279,7 @@
 
 <footer>
   <p>⛏️ WebForge v2.0 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
-  <p style="margin-top:6px">本地优先 · 纯文本 · 开源免费</p>
+  <p style="margin-top:6px">本地优先 · 纯文本 · 开源免费 · 六套主题 · Git 全功能</p>
 </footer>
 
 </body>
