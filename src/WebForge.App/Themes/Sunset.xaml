@@ -1,0 +1,35 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ═══════════════ Sunset Theme — 日落暖橙 ═══════════════ -->
+    <!-- Background: #1f1a1a → 暗红黑 -->
+    <!-- Surface:     #2b2222 → 表面红灰 -->
+    <!-- Surface2:    #383030 → 更亮表面 -->
+    <!-- Overlay:     #423838 → 悬浮层 -->
+    <!-- Text:        #e8d8d0 → 柔和暖白 -->
+    <!-- TextDim:     #8a7068 → 黯淡暖灰 -->
+    <!-- Accent:      #e09070 → 暖橙 -->
+    <!-- Accent2:     #cf8f5f → 金橙 -->
+
+    <SolidColorBrush x:Key="BackgroundBrush" Color="#1f1a1a" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#2b2222" />
+    <SolidColorBrush x:Key="Surface2Brush" Color="#383030" />
+    <SolidColorBrush x:Key="OverlayBrush" Color="#423838" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#504040" />
+    <SolidColorBrush x:Key="TextBrush" Color="#e8d8d0" />
+    <SolidColorBrush x:Key="TextDimBrush" Color="#8a7068" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#5a4a44" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#e09070" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#f0a888" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#c87858" />
+    <SolidColorBrush x:Key="Accent2Brush" Color="#cf8f5f" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#8fcf6f" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#cfb86f" />
+    <SolidColorBrush x:Key="ErrorBrush" Color="#cf6f6f" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#1f1a1a" />
+
+    <CornerRadius x:Key="SmallRadius">4</CornerRadius>
+    <CornerRadius x:Key="MediumRadius">6</CornerRadius>
+    <CornerRadius x:Key="LargeRadius">8</CornerRadius>
+
+</ResourceDictionary>

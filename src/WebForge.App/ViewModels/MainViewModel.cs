@@ -77,6 +77,8 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand DeleteFileCommand { get; }
     public RelayCommand PushCommand { get; }
     public RelayCommand PullCommand { get; }
+    public RelayCommand CommitCommand { get; }
+    public RelayCommand ShowLogCommand { get; }
     public RelayCommand ToggleLayoutCommand { get; }
 
     public MainViewModel()
@@ -87,6 +89,8 @@ public class MainViewModel : ViewModelBaseWithCommands
         DeleteFileCommand = CreateCommand(DeleteFile);
         PushCommand = CreateCommand(async () => await PushAsync(), () => _git?.IsConfigured ?? false);
         PullCommand = CreateCommand(async () => await PullAsync(), () => _git?.IsConfigured ?? false);
+        CommitCommand = CreateCommand(CommitWithDialog, () => _git != null);
+        ShowLogCommand = CreateCommand(ShowGitLog, () => _git != null);
         ToggleLayoutCommand = CreateCommand(ToggleLayout);
     }
 
@@ -111,21 +115,41 @@ public class MainViewModel : ViewModelBaseWithCommands
         _vault.Initialize();
 
         _git = new GitSyncService(path);
-        _git.LoadToken();
+        // 注意：GitSyncService 构造时已自动调用 LoadPersistedConfig()
+        // 恢复 RemoteUrl + Branch + Token
 
         // 从 VaultConfig 恢复 Git 配置
         var config = _vault.Config;
-        if (!string.IsNullOrWhiteSpace(config.GitHubRemoteUrl) && _git.IsConfigured)
+        if (_git.IsConfigured)
         {
-            _ = _git.InitializeAsync(config.GitHubRemoteUrl, "", config.GitHubBranch ?? "main");
+            // 新持久化机制：RemoteUrl + Token 都已从磁盘恢复
             IsSyncConfigured = true;
             SyncStatus = "Git ✓";
-            Sync.RemoteUrl = config.GitHubRemoteUrl;
-            Sync.Branch = config.GitHubBranch ?? "main";
+            Sync.RemoteUrl = _git.RemoteUrl ?? "";
+            Sync.Branch = _git.Branch;
+        }
+        else if (!string.IsNullOrWhiteSpace(config.GitHubRemoteUrl))
+        {
+            // 迁移场景：VaultConfig 中有 URL，但 .git-config.json 还没创建
+            // 用 VaultConfig 中的信息初始化
+            var token = _git.LoadToken();
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                _ = _git.InitializeAsync(config.GitHubRemoteUrl, token, config.GitHubBranch ?? "main");
+                IsSyncConfigured = true;
+                SyncStatus = "Git ✓";
+                Sync.RemoteUrl = config.GitHubRemoteUrl;
+                Sync.Branch = config.GitHubBranch ?? "main";
+            }
+            else
+            {
+                IsSyncConfigured = false;
+                SyncStatus = "Git 未配置";
+            }
         }
         else
         {
-            IsSyncConfigured = _git.IsConfigured;
+            IsSyncConfigured = false;
             SyncStatus = _git.IsConfigured ? "Git ✓" : "Git 未配置";
         }
 
@@ -315,6 +339,67 @@ public class MainViewModel : ViewModelBaseWithCommands
 
     // ═══════ Git 操作 ═══════
 
+    /// <summary>
+    /// 手动提交（从 CommitWindow 调用）
+    /// </summary>
+    public SyncResult DoCommit(string message)
+    {
+        if (_git == null) return new SyncResult { Success = false, Message = "Git 未初始化" };
+        var result = _git.Commit(message);
+        if (result.Success)
+        {
+            SyncStatus = "✅ 已提交";
+            StatusText = $"📝 {result.Message}";
+        }
+        else
+        {
+            SyncStatus = "❌ 提交失败";
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 弹出提交对话框。
+    /// </summary>
+    private void CommitWithDialog()
+    {
+        if (_git == null) return;
+
+        // 检查是否有变更
+        if (!_git.HasUncommittedChanges())
+        {
+            StatusText = "没有需要提交的变更";
+            return;
+        }
+
+        // CommitWindow 在 MainWindow.xaml.cs 中处理
+        // 这里触发事件让 View 层弹窗
+        OnCommitRequested?.Invoke();
+    }
+
+    /// <summary>
+    /// 显示 Git 日志。
+    /// </summary>
+    private void ShowGitLog()
+    {
+        OnShowLogRequested?.Invoke();
+    }
+
+    // 事件：View 层处理弹窗
+    public event Action? OnCommitRequested;
+    public event Action? OnShowLogRequested;
+
+    /// <summary>
+    /// 获取 Git 状态摘要。
+    /// </summary>
+    public string GetGitStatusSummary()
+    {
+        if (_git == null) return "Git 未初始化";
+        if (_git.HasConflicts()) return "⚠️ 存在合并冲突";
+        if (_git.HasUncommittedChanges()) return "⚫ 有未提交的变更";
+        return "✅ 工作区干净";
+    }
+
     public async Task PushAsync()
     {
         if (_git == null) return;
@@ -351,6 +436,13 @@ public class MainViewModel : ViewModelBaseWithCommands
             RefreshFileTree();
             StatusText = result.Message;
         }
+        else if (result.Message.Contains("冲突"))
+        {
+            // 存在冲突，提示用户
+            SyncStatus = "⚠️ 合并冲突";
+            StatusText = "存在合并冲突，请手动解决";
+            OnConflictsDetected?.Invoke(result.Message);
+        }
         else
         {
             SyncStatus = "❌ Pull 失败";
@@ -358,6 +450,24 @@ public class MainViewModel : ViewModelBaseWithCommands
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    /// <summary>
+    /// 放弃当前合并。
+    /// </summary>
+    public SyncResult AbortMerge()
+    {
+        if (_git == null) return new SyncResult { Success = false, Message = "Git 未初始化" };
+        var result = _git.AbortMerge();
+        if (result.Success)
+        {
+            SyncStatus = "Git ✓";
+            StatusText = "已放弃合并";
+        }
+        return result;
+    }
+
+    // 冲突事件
+    public event Action<string>? OnConflictsDetected;
 
     // ═══════ 布局 ═══════
 

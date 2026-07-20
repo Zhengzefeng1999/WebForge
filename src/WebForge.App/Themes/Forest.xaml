@@ -1,0 +1,35 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ═══════════════ Forest Theme — 森林绿意 ═══════════════ -->
+    <!-- Background: #1e2320 → 暗绿黑 -->
+    <!-- Surface:     #28302b → 表面绿灰 -->
+    <!-- Surface2:    #343e38 → 更亮表面 -->
+    <!-- Overlay:     #3d4842 → 悬浮层 -->
+    <!-- Text:        #d4e0d8 → 柔和绿白 -->
+    <!-- TextDim:     #6b8072 → 黯淡绿灰 -->
+    <!-- Accent:      #6fcf97 → 翡翠绿 -->
+    <!-- Accent2:     #5fb0cf → 湖蓝 -->
+
+    <SolidColorBrush x:Key="BackgroundBrush" Color="#1e2320" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#28302b" />
+    <SolidColorBrush x:Key="Surface2Brush" Color="#343e38" />
+    <SolidColorBrush x:Key="OverlayBrush" Color="#3d4842" />
+    <SolidColorBrush x:Key="BorderBrush" Color="#455048" />
+    <SolidColorBrush x:Key="TextBrush" Color="#d4e0d8" />
+    <SolidColorBrush x:Key="TextDimBrush" Color="#6b8072" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#4a5c50" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#6fcf97" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#82e0a5" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#55b87a" />
+    <SolidColorBrush x:Key="Accent2Brush" Color="#5fb0cf" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#8ccf6f" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#cfb86f" />
+    <SolidColorBrush x:Key="ErrorBrush" Color="#cf6f7a" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#1e2320" />
+
+    <CornerRadius x:Key="SmallRadius">4</CornerRadius>
+    <CornerRadius x:Key="MediumRadius">6</CornerRadius>
+    <CornerRadius x:Key="LargeRadius">8</CornerRadius>
+
+</ResourceDictionary>

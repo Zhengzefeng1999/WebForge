@@ -48,6 +48,11 @@ public partial class MainWindow : Window
                 Dispatcher.Invoke(() => Title = _viewModel.WindowTitle);
         };
 
+        // Git 操作事件
+        _viewModel.OnCommitRequested += ShowCommitDialog;
+        _viewModel.OnShowLogRequested += ShowGitHistoryDialog;
+        _viewModel.OnConflictsDetected += ShowConflictDialog;
+
         Loaded += OnLoaded;
         Closing += OnClosing;
     }
@@ -121,7 +126,19 @@ public partial class MainWindow : Window
         {
             var dir = Path.GetDirectoryName(SettingsPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var settings = new AppSettings { LastVaultPath = path };
+            
+            // 读取现有设置（保留主题等）
+            AppSettings settings;
+            if (File.Exists(SettingsPath))
+            {
+                var json = File.ReadAllText(SettingsPath);
+                settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            }
+            else
+            {
+                settings = new AppSettings();
+            }
+            settings.LastVaultPath = path;
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings));
         }
         catch { }
@@ -144,7 +161,7 @@ public partial class MainWindow : Window
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     }
 
-    // ═══════ Git 配置 ═══════
+    // ═══════ Git 操作 ═══════
 
     private void BtnGitConfig_Click(object sender, RoutedEventArgs e)
     {
@@ -155,6 +172,52 @@ public partial class MainWindow : Window
             return;
         }
         new GitConfigWindow(_viewModel) { Owner = this }.ShowDialog();
+    }
+
+    private void ShowCommitDialog()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            new CommitWindow(_viewModel) { Owner = this }.ShowDialog();
+        });
+    }
+
+    private void ShowGitHistoryDialog()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            new GitHistoryWindow(_viewModel) { Owner = this }.ShowDialog();
+        });
+    }
+
+    private void ShowConflictDialog(string message)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var conflictedFiles = _viewModel.Git?.GetConflictedFiles();
+            var fileList = conflictedFiles != null && conflictedFiles.Count > 0
+                ? "\n\n冲突文件：\n  • " + string.Join("\n  • ", conflictedFiles)
+                : "";
+
+            var result = MessageBox.Show(
+                $"Pull 时发生合并冲突！{fileList}\n\n" +
+                "• 「确定」保留冲突标记，手动编辑文件解决\n" +
+                "• 「取消」放弃本次合并，恢复合并前状态",
+                "WebForge — 合并冲突",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Warning);
+
+            if (result == MessageBoxResult.Cancel)
+            {
+                var abortResult = _viewModel.AbortMerge();
+                _viewModel.StatusText = abortResult.Message;
+                _viewModel.RefreshFileTree();
+            }
+            else
+            {
+                _viewModel.StatusText = "⚠️ 请在编辑器中手动解决冲突标记（<<<<<<< HEAD / ======= / >>>>>>>）";
+            }
+        });
     }
 
     // ═══════ 搜索 ═══════
@@ -567,6 +630,14 @@ public partial class MainWindow : Window
         }
     }
 
+    // ═══════ 主题切换 ═══════
+
+    private void BtnTheme_Click(object sender, RoutedEventArgs e)
+    {
+        App.CycleTheme();
+        _viewModel.StatusText = $"🎨 主题已切换：{App.CurrentThemeName}";
+    }
+
     // ═══════ 网页抓取 ═══════
 
     private async void BtnScrape_Click(object sender, RoutedEventArgs e)
@@ -892,13 +963,6 @@ public partial class MainWindow : Window
         var safe = new string(name.Where(c => !invalid.Contains(c)).ToArray());
         return string.IsNullOrWhiteSpace(safe) ? "untitled" : safe.Trim()[..Math.Min(safe.Trim().Length, 80)];
     }
-}
-
-// ═══════ 持久化模型 ═══════
-
-internal class AppSettings
-{
-    public string? LastVaultPath { get; set; }
 }
 
 // ═══════ 值转换器 ═══════

@@ -1,0 +1,36 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ═══════════════ Morandi Light — 莫兰迪米白 ═══════════════ -->
+    <!-- 低饱和、暖灰底、纸质触感 -->
+    <!-- 背景：暖米白纸色，表面：纯白微暖，文字：灰褐 -->
+
+    <!-- 灰感色板 -->
+    <!-- 背景层：暖米白 / 旧纸色 -->
+    <!-- 表面层：微暖纯白 -->
+    <!-- 文字：灰褐色（不刺眼的深色）-->
+    <!-- 主强调：灰玫瑰 / 鼠尾草绿 -->
+    <!-- 辅强调：雾蓝 / 灰紫 -->
+
+    <SolidColorBrush x:Key="BackgroundBrush" Color="#f2ede6" />     <!-- 暖米白纸底 -->
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#faf7f2" />        <!-- 微暖纯白表面 -->
+    <SolidColorBrush x:Key="Surface2Brush" Color="#e8e2d8" />       <!-- 浅暖灰 -->
+    <SolidColorBrush x:Key="OverlayBrush" Color="#ddd6ca" />        <!-- 悬浮暖灰 -->
+    <SolidColorBrush x:Key="BorderBrush" Color="#d0c8bc" />         <!-- 边框暖灰 -->
+    <SolidColorBrush x:Key="TextBrush" Color="#3d3832" />           <!-- 灰褐文字 -->
+    <SolidColorBrush x:Key="TextDimBrush" Color="#8a8278" />        <!-- 中灰副文字 -->
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#b8b0a5" />      <!-- 浅灰装饰 -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#b8958a" />         <!-- 灰玫瑰主强调 -->
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#c8a89e" />    <!-- 悬浮加深 -->
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#a08075" />   <!-- 点击更深 -->
+    <SolidColorBrush x:Key="Accent2Brush" Color="#9a9fb5" />        <!-- 雾蓝灰辅强调 -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#8da88a" />        <!-- 鼠尾草绿 -->
+    <SolidColorBrush x:Key="WarningBrush" Color="#c4a878" />        <!-- 枯金黄 -->
+    <SolidColorBrush x:Key="ErrorBrush" Color="#c08080" />          <!-- 灰玫瑰红 -->
+    <SolidColorBrush x:Key="AccentTextBrush" Color="#ffffff" />      <!-- 强调色上文字 -->
+
+    <CornerRadius x:Key="SmallRadius">4</CornerRadius>
+    <CornerRadius x:Key="MediumRadius">6</CornerRadius>
+    <CornerRadius x:Key="LargeRadius">8</CornerRadius>
+
+</ResourceDictionary>

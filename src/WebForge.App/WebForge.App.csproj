@@ -37,4 +37,11 @@
     <Content Include="Resources\monaco-editor\**" CopyToPublishDirectory="PreserveNewest" LinkBase="Resources\monaco-editor\" />
   </ItemGroup>
 
+  <!-- 编译前检查：Monaco Editor 是否存在 -->
+  <Target Name="CheckMonacoEditor" BeforeTargets="BeforeBuild">
+    <Error
+      Condition="!Exists('$(MSBuildProjectDirectory)\Resources\monaco-editor\min\vs\loader.js')"
+      Text="❌ Monaco Editor 未找到！请先运行 scripts\setup-monaco.bat 下载 Monaco Editor，或手动将 node_modules\monaco-editor\min 复制到 src\WebForge.App\Resources\monaco-editor\" />
+  </Target>
+
 </Project>

@@ -6,8 +6,8 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <!-- 暗夜极光主题资源 -->
-                <ResourceDictionary Source="Themes/AuroraDark.xaml" />
+                <!-- 共享样式（内部 MergedDictionaries 加载默认主题颜色） -->
+                <ResourceDictionary Source="Themes/Styles.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <!-- 值转换器 -->

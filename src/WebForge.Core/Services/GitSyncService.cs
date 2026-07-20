@@ -27,10 +27,65 @@ public class GitSyncService : IDisposable
     public string Branch { get; private set; } = "main";
     public bool IsConfigured => !string.IsNullOrWhiteSpace(RemoteUrl) && !string.IsNullOrWhiteSpace(_cachedToken);
 
+    // Git 配置文件路径（JSON 格式）
+    private readonly string _configPath;
+
     public GitSyncService(string repoPath)
     {
         _repoPath = repoPath;
         _tokenPath = Path.Combine(repoPath, ".webforge", ".git-credentials");
+        _configPath = Path.Combine(repoPath, ".webforge", ".git-config.json");
+        
+        // 启动时自动加载持久化配置
+        LoadPersistedConfig();
+    }
+
+    /// <summary>
+    /// 从磁盘加载 Git 配置（RemoteUrl + Branch + Token）
+    /// </summary>
+    private void LoadPersistedConfig()
+    {
+        try
+        {
+            // 1. 加载 Token（从旧的加密文件）
+            LoadToken();
+
+            // 2. 加载 RemoteUrl 和 Branch（从 JSON 配置文件）
+            if (File.Exists(_configPath))
+            {
+                var json = File.ReadAllText(_configPath, Encoding.UTF8);
+                var config = System.Text.Json.JsonSerializer.Deserialize<GitPersistedConfig>(json);
+                if (config != null)
+                {
+                    RemoteUrl = config.RemoteUrl;
+                    Branch = config.Branch ?? "main";
+                }
+            }
+        }
+        catch
+        {
+            // 加载失败不影响使用，用户可重新配置
+        }
+    }
+
+    /// <summary>
+    /// 持久化 RemoteUrl 和 Branch 到磁盘。
+    /// </summary>
+    private void SavePersistedConfig()
+    {
+        try
+        {
+            var config = new GitPersistedConfig
+            {
+                RemoteUrl = RemoteUrl ?? "",
+                Branch = Branch
+            };
+            var json = System.Text.Json.JsonSerializer.Serialize(config);
+            var dir = Path.GetDirectoryName(_configPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(_configPath, json, Encoding.UTF8);
+        }
+        catch { }
     }
 
     // ═══════ 初始化 ═══════
@@ -59,7 +114,8 @@ public class GitSyncService : IDisposable
                         "# WebForge\n" +
                         ".webforge/thumbnails/\n" +
                         ".webforge/search.idx\n" +
-                        ".webforge/.git-credentials\n", Encoding.UTF8);
+                        ".webforge/.git-credentials\n" +
+                        ".webforge/.git-config.json\n", Encoding.UTF8);
                 }
             }
 
@@ -75,6 +131,9 @@ public class GitSyncService : IDisposable
             {
                 repo.Network.Remotes.Update("origin", r => r.Url = remoteUrl);
             }
+
+            // 持久化 RemoteUrl + Branch + Token
+            SavePersistedConfig();
 
             return new SyncResult { Success = true, Message = "Git 仓库初始化完成" };
         }
@@ -127,6 +186,154 @@ public class GitSyncService : IDisposable
                 System.Diagnostics.Debug.WriteLine($"[WebForge] Auto-commit failed: {ex.Message}");
             }
         }
+    }
+
+    // ═══════ 状态查询 ═══════
+
+    /// <summary>
+    /// 获取当前分支名。
+    /// </summary>
+    public string GetCurrentBranch()
+    {
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return "(非 Git 仓库)";
+            using var repo = new Repository(_repoPath);
+            return repo.Head.FriendlyName ?? "(无分支)";
+        }
+        catch { return "(未知)"; }
+    }
+
+    /// <summary>
+    /// 是否有未提交的变更。
+    /// </summary>
+    public bool HasUncommittedChanges()
+    {
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return false;
+            using var repo = new Repository(_repoPath);
+            return repo.RetrieveStatus().IsDirty;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 获取文件变更状态列表。
+    /// </summary>
+    public List<GitStatusEntry> GetStatus()
+    {
+        var entries = new List<GitStatusEntry>();
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return entries;
+            using var repo = new Repository(_repoPath);
+            var status = repo.RetrieveStatus();
+
+            foreach (var item in status)
+            {
+                entries.Add(new GitStatusEntry
+                {
+                    FilePath = item.FilePath,
+                    Status = item.State.ToString()
+                });
+            }
+
+            // 检查是否有冲突
+            if (repo.Index.Conflicts.Any())
+            {
+                foreach (var conflict in repo.Index.Conflicts)
+                {
+                    entries.Add(new GitStatusEntry
+                    {
+                        FilePath = conflict.Ancestor?.Path ?? conflict.Ours?.Path ?? conflict.Theirs?.Path ?? "unknown",
+                        Status = "Conflicted"
+                    });
+                }
+            }
+        }
+        catch { }
+        return entries;
+    }
+
+    /// <summary>
+    /// 是否有未解决的合并冲突。
+    /// </summary>
+    public bool HasConflicts()
+    {
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return false;
+            using var repo = new Repository(_repoPath);
+            return repo.Index.Conflicts.Any();
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 获取冲突文件列表。
+    /// </summary>
+    public List<string> GetConflictedFiles()
+    {
+        var files = new List<string>();
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return files;
+            using var repo = new Repository(_repoPath);
+            foreach (var conflict in repo.Index.Conflicts)
+            {
+                var path = conflict.Ancestor?.Path ?? conflict.Ours?.Path ?? conflict.Theirs?.Path;
+                if (!string.IsNullOrEmpty(path))
+                    files.Add(path);
+            }
+        }
+        catch { }
+        return files;
+    }
+
+    /// <summary>
+    /// 放弃当前合并（回到冲突前状态）。
+    /// </summary>
+    public SyncResult AbortMerge()
+    {
+        try
+        {
+            using var repo = new Repository(_repoPath);
+            // 重置索引为 HEAD 状态
+            repo.Reset(ResetMode.Hard, repo.Head.Tip);
+            return new SyncResult { Success = true, Message = "已放弃合并，恢复到合并前状态" };
+        }
+        catch (Exception ex)
+        {
+            return new SyncResult { Success = false, Message = $"放弃合并失败: {ex.Message}" };
+        }
+    }
+
+    // ═══════ 提交历史 ═══════
+
+    /// <summary>
+    /// 获取提交历史记录。
+    /// </summary>
+    public List<GitLogEntry> GetLog(int count = 30)
+    {
+        var entries = new List<GitLogEntry>();
+        try
+        {
+            if (!Repository.IsValid(_repoPath)) return entries;
+            using var repo = new Repository(_repoPath);
+            foreach (var commit in repo.Head.Commits.Take(count))
+            {
+                entries.Add(new GitLogEntry
+                {
+                    Sha = commit.Sha,
+                    Message = commit.MessageShort,
+                    Author = commit.Author.Name,
+                    When = commit.Author.When
+                });
+            }
+        }
+        catch { }
+        return entries;
     }
 
     // ═══════ Git 操作 ═══════
@@ -212,7 +419,8 @@ public class GitSyncService : IDisposable
                 "# WebForge\n" +
                 ".webforge/thumbnails/\n" +
                 ".webforge/search.idx\n" +
-                ".webforge/.git-credentials\n");
+                ".webforge/.git-credentials\n" +
+                ".webforge/.git-config.json\n");
         }
 
         // Stage 并提交
@@ -329,4 +537,13 @@ public record SyncResult
 {
     public bool Success { get; init; }
     public string Message { get; init; } = "";
+}
+
+/// <summary>
+/// Git 持久化配置（JSON 序列化到 .webforge/.git-config.json）
+/// </summary>
+internal class GitPersistedConfig
+{
+    public string RemoteUrl { get; set; } = "";
+    public string Branch { get; set; } = "main";
 }
