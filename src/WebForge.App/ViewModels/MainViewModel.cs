@@ -365,15 +365,18 @@ public class MainViewModel : ViewModelBaseWithCommands
     {
         if (_git == null) return;
 
-        // 检查是否有变更
-        if (!_git.HasUncommittedChanges())
+        var changes = _git.HasUncommittedChanges();
+        if (changes == null)
+        {
+            StatusText = "⚠️ 无法检查 Git 仓库状态";
+            return;
+        }
+        if (!changes.Value)
         {
             StatusText = "没有需要提交的变更";
             return;
         }
 
-        // CommitWindow 在 MainWindow.xaml.cs 中处理
-        // 这里触发事件让 View 层弹窗
         OnCommitRequested?.Invoke();
     }
 
@@ -396,7 +399,9 @@ public class MainViewModel : ViewModelBaseWithCommands
     {
         if (_git == null) return "Git 未初始化";
         if (_git.HasConflicts()) return "⚠️ 存在合并冲突";
-        if (_git.HasUncommittedChanges()) return "⚫ 有未提交的变更";
+        var changes = _git.HasUncommittedChanges();
+        if (changes == null) return "❓ Git 状态未知";
+        if (changes.Value) return "⚫ 有未提交的变更";
         return "✅ 工作区干净";
     }
 

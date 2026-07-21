@@ -634,8 +634,7 @@ public partial class MainWindow : Window
 
     private void BtnTheme_Click(object sender, RoutedEventArgs e)
     {
-        App.CycleTheme();
-        _viewModel.StatusText = $"🎨 主题已切换：{App.CurrentThemeName}";
+        _viewModel.StatusText = "🎨 主题切换功能暂不可用";
     }
 
     // ═══════ 网页抓取 ═══════

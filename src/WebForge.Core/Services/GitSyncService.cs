@@ -205,17 +205,17 @@ public class GitSyncService : IDisposable
     }
 
     /// <summary>
-    /// 是否有未提交的变更。
+    /// 是否有未提交的变更。如果仓库无效或出错返回 null。
     /// </summary>
-    public bool HasUncommittedChanges()
+    public bool? HasUncommittedChanges()
     {
         try
         {
-            if (!Repository.IsValid(_repoPath)) return false;
+            if (!Repository.IsValid(_repoPath)) return null;
             using var repo = new Repository(_repoPath);
             return repo.RetrieveStatus().IsDirty;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
     /// <summary>
