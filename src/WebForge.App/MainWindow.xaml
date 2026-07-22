@@ -25,9 +25,10 @@
         <KeyBinding Modifiers="Ctrl+Shift" Key="H" Command="{Binding ShowLogCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="O" Command="{Binding OpenVaultCommand}" />
         <KeyBinding Key="Delete" Command="{Binding DeleteFileCommand}" />
+        <KeyBinding Key="F5" Command="{Binding RefreshCommand}" />
     </Window.InputBindings>
 
-    <Border Background="{StaticResource BackgroundBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+    <Border Background="{DynamicResource BackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="36" />
@@ -37,7 +38,7 @@
             </Grid.RowDefinitions>
 
             <!-- ═══════════ 标题栏 ═══════════ -->
-            <Grid Grid.Row="0" Background="{StaticResource SurfaceBrush}" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+            <Grid Grid.Row="0" Background="{DynamicResource SurfaceBrush}" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -46,27 +47,27 @@
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <TextBlock Text="⛏️" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <TextBlock Text="WebForge" Foreground="{StaticResource TextBrush}" FontSize="12" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding WindowTitle}" Foreground="{StaticResource TextDimBrush}" FontSize="11" 
+                    <TextBlock Text="WebForge" Foreground="{DynamicResource TextBrush}" FontSize="12" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding WindowTitle}" Foreground="{DynamicResource TextDimBrush}" FontSize="11" 
                                VerticalAlignment="Center" Margin="10,0,0,0" MaxWidth="300" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                     <Button Click="BtnMinimize_Click" Width="46" Height="36" Background="Transparent" BorderThickness="0">
-                        <TextBlock Text="─" FontSize="14" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="─" FontSize="14" Foreground="{DynamicResource TextDimBrush}" HorizontalAlignment="Center" />
                     </Button>
                     <Button Click="BtnMaximize_Click" Width="46" Height="36" Background="Transparent" BorderThickness="0">
-                        <TextBlock Text="□" FontSize="10" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="□" FontSize="10" Foreground="{DynamicResource TextDimBrush}" HorizontalAlignment="Center" />
                     </Button>
                     <Button Click="BtnClose_Click" Width="46" Height="36" Background="Transparent" BorderThickness="0"
                             x:Name="BtnCloseTitle">
-                        <TextBlock Text="✕" FontSize="11" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextDimBrush}" HorizontalAlignment="Center" />
                     </Button>
                 </StackPanel>
             </Grid>
 
             <!-- ═══════════ 工具栏 ═══════════ -->
-            <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" 
+            <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" 
                     BorderThickness="0,0,0,1" Padding="8,4">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -118,9 +119,9 @@
                                 Style="{StaticResource ToolBarButtonStyle}">🔗 抓取</Button>
                     </StackPanel>
 
-                    <Border Grid.Column="1" Background="{StaticResource Surface2Brush}" CornerRadius="4" 
+                    <Border Grid.Column="1" Background="{DynamicResource Surface2Brush}" CornerRadius="4" 
                             Padding="8,2" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding SyncStatus}" Foreground="{StaticResource TextDimBrush}" FontSize="11" />
+                        <TextBlock Text="{Binding SyncStatus}" Foreground="{DynamicResource TextDimBrush}" FontSize="11" />
                     </Border>
                 </Grid>
             </Border>
@@ -137,7 +138,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- ─── 左侧文件导航 ─── -->
-                <Grid Grid.Column="0" Background="{StaticResource SurfaceBrush}"
+                <Grid Grid.Column="0" Background="{DynamicResource SurfaceBrush}"
                       AllowDrop="True" DragOver="Sidebar_DragOver" Drop="Sidebar_Drop">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -148,17 +149,22 @@
 
                     <!-- 面板标题 + 新建文件夹按钮 -->
                     <Border Grid.Row="0" Padding="12,10,8,6" 
-                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="📁 我的页面" Foreground="{StaticResource TextDimBrush}" 
+                            <TextBlock Grid.Column="0" Text="📁 我的页面" Foreground="{DynamicResource TextDimBrush}" 
                                        FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" x:Name="BtnNewFolder" Click="BtnNewFolder_Click"
-                                    ToolTip="新建子文件夹" Style="{StaticResource ToolBarButtonStyle}"
-                                    Padding="6,3" FontSize="11">📂+</Button>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <Button x:Name="BtnRefresh" Click="BtnRefresh_Click"
+                                        ToolTip="刷新文件夹状态 (F5)" Style="{StaticResource ToolBarButtonStyle}"
+                                        Padding="6,3" FontSize="11">🔄</Button>
+                                <Button x:Name="BtnNewFolder" Click="BtnNewFolder_Click"
+                                        ToolTip="新建子文件夹" Style="{StaticResource ToolBarButtonStyle}"
+                                        Padding="6,3" FontSize="11">📂+</Button>
+                            </StackPanel>
                         </Grid>
                     </Border>
 
@@ -167,8 +173,8 @@
                         <Grid>
                             <TextBox x:Name="SearchBox"
                                      Text="{Binding Sidebar.SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                     Background="{StaticResource BackgroundBrush}" Padding="8,6" FontSize="12" />
-                            <TextBlock Text="🔍 搜索文件内容..." Foreground="{StaticResource TextMutedBrush}" 
+                                     Background="{DynamicResource BackgroundBrush}" Padding="8,6" FontSize="12" />
+                            <TextBlock Text="🔍 搜索文件内容..." Foreground="{DynamicResource TextMutedBrush}" 
                                        FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -186,8 +192,8 @@
                                    PlacementTarget="{Binding ElementName=SearchBox}"
                                    StaysOpen="False" Width="{Binding ActualWidth, ElementName=SearchBox}"
                                    MaxHeight="320" AllowsTransparency="True">
-                                <Border Background="{StaticResource SurfaceBrush}" 
-                                        BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
+                                <Border Background="{DynamicResource SurfaceBrush}" 
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                         CornerRadius="0,0,6,6" Padding="4">
                                     <ListBox ItemsSource="{Binding Sidebar.SearchResults}"
                                              Background="Transparent" BorderThickness="0"
@@ -200,13 +206,13 @@
                                                         Background="Transparent">
                                                     <StackPanel>
                                                         <TextBlock FontSize="11.5" FontWeight="SemiBold"
-                                                                   Foreground="{StaticResource TextBrush}"
+                                                                   Foreground="{DynamicResource TextBrush}"
                                                                    TextTrimming="CharacterEllipsis">
                                                             <Run Text="{Binding FileInfo.Title}" />
-                                                            <Run Text=" — " Foreground="{StaticResource TextMutedBrush}" />
-                                                            <Run Text="{Binding FileInfo.RelativePath}" Foreground="{StaticResource TextDimBrush}" FontSize="10.5" />
+                                                            <Run Text=" — " Foreground="{DynamicResource TextMutedBrush}" />
+                                                            <Run Text="{Binding FileInfo.RelativePath}" Foreground="{DynamicResource TextDimBrush}" FontSize="10.5" />
                                                         </TextBlock>
-                                                        <TextBlock FontSize="11" Foreground="{StaticResource TextDimBrush}"
+                                                        <TextBlock FontSize="11" Foreground="{DynamicResource TextDimBrush}"
                                                                    Text="{Binding Snippet}"
                                                                    TextWrapping="Wrap" Margin="0,2,0,0"
                                                                    TextTrimming="CharacterEllipsis" MaxHeight="36" />
@@ -226,17 +232,21 @@
                         <Border x:Name="EmptyState" Visibility="Visible" Margin="12,20,12,12">
                             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <TextBlock Text="📂" FontSize="36" HorizontalAlignment="Center" 
-                                           Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8" />
+                                           Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,8" />
                                 <TextBlock Text="还没有打开 Vault" FontSize="13" FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextDimBrush}" HorizontalAlignment="Center"
                                            TextWrapping="Wrap" />
                                 <TextBlock Text="Ctrl+O 打开文件夹，或点击工具栏「打开」" FontSize="11"
-                                           Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center"
                                            TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
                         </Border>
 
                         <!-- 文件树 -->
+                        <ScrollViewer x:Name="FileTreeScroller"
+                                      HorizontalScrollBarVisibility="Auto"
+                                      VerticalScrollBarVisibility="Auto"
+                                      CanContentScroll="False">
                         <TreeView x:Name="FileTree"
                                   ItemsSource="{Binding Sidebar.RootNodes}"
                                   SelectedItemChanged="FileTree_SelectedItemChanged"
@@ -247,8 +257,14 @@
                                   PreviewMouseMove="FileTree_PreviewMouseMove"
                                   Background="Transparent" BorderThickness="0"
                                   Margin="4,0" Visibility="Collapsed"
-                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                  ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                  HorizontalAlignment="Left"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                  ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                            <TreeView.Template>
+                                <ControlTemplate TargetType="TreeView">
+                                    <ItemsPresenter/>
+                                </ControlTemplate>
+                            </TreeView.Template>
                             <TreeView.ContextMenu>
                                 <ContextMenu>
                                     <MenuItem Header="📄 在此新建 HTML" Click="MenuNewFile_Click" />
@@ -264,13 +280,13 @@
                                     <Grid Margin="0,1">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Text" Value="📄" />
-                                                    <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsDirectory}" Value="True">
                                                             <Setter Property="Text" Value="📁" />
@@ -280,22 +296,23 @@
                                             </TextBlock.Style>
                                         </TextBlock>
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" 
-                                                   FontSize="12.5" />
+                                                   FontSize="12.5" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </HierarchicalDataTemplate>
                             </TreeView.Resources>
                         </TreeView>
+                        </ScrollViewer>
                     </Grid>
 
                     <!-- 底部标签列表 -->
-                    <Border Grid.Row="3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" 
+                    <Border Grid.Row="3" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" 
                             Padding="10,8" MaxHeight="160">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Text="🏷️ 标签" Foreground="{StaticResource TextDimBrush}" 
+                            <TextBlock Grid.Row="0" Text="🏷️ 标签" Foreground="{DynamicResource TextDimBrush}" 
                                        FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6" />
                             <ListBox Grid.Row="1" ItemsSource="{Binding Sidebar.Tags}"
                                      SelectedValue="{Binding Sidebar.SelectedTag}" SelectedValuePath="Name"
@@ -314,10 +331,10 @@
                                                      VerticalAlignment="Center" Margin="0,0,6,0" />
                                             <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11.5" 
                                                        VerticalAlignment="Center" />
-                                            <Border Grid.Column="2" Background="{StaticResource Surface2Brush}"
+                                            <Border Grid.Column="2" Background="{DynamicResource Surface2Brush}"
                                                     CornerRadius="8" Padding="5,1" MinWidth="18">
                                                 <TextBlock Text="{Binding FileCount}" FontSize="10" 
-                                                           Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+                                                           Foreground="{DynamicResource TextDimBrush}" HorizontalAlignment="Center" />
                                             </Border>
                                         </Grid>
                                     </DataTemplate>
@@ -334,7 +351,7 @@
                     <GridSplitter.Template>
                         <ControlTemplate TargetType="GridSplitter">
                             <Border Background="Transparent">
-                                <Border Background="{StaticResource BorderBrush}" Width="1" 
+                                <Border Background="{DynamicResource BorderBrush}" Width="1" 
                                         HorizontalAlignment="Center" VerticalAlignment="Stretch" />
                             </Border>
                         </ControlTemplate>
@@ -350,8 +367,8 @@
                     </Grid.RowDefinitions>
 
                     <!-- 标签栏 -->
-                    <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" 
-                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1"
+                    <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" 
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
                             Padding="4,0">
                         <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                             <ItemsControl ItemsSource="{Binding Editor.OpenTabs}">
@@ -367,11 +384,11 @@
                                                 MouseLeftButtonDown="Tab_Click" Tag="{Binding}">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="{Binding Title}" VerticalAlignment="Center" FontSize="11.5"
-                                                           Foreground="{StaticResource TextBrush}" />
+                                                           Foreground="{DynamicResource TextBrush}" />
                                                 <TextBlock Text=" ●" VerticalAlignment="Center" FontSize="11.5"
-                                                           Foreground="{StaticResource WarningBrush}"
+                                                           Foreground="{DynamicResource WarningBrush}"
                                                            Visibility="{Binding IsDirty, Converter={StaticResource BoolToVisibility}}" />
-                                                <Button Content="✕" FontSize="10" Foreground="{StaticResource TextDimBrush}"
+                                                <Button Content="✕" FontSize="10" Foreground="{DynamicResource TextDimBrush}"
                                                         Background="Transparent" BorderThickness="0"
                                                         Padding="2,0" Cursor="Hand"
                                                         Click="TabClose_Click" Tag="{Binding}"
@@ -385,13 +402,13 @@
                     </Border>
 
                     <!-- 顶部信息条 -->
-                    <Border Grid.Row="1" Background="{StaticResource BackgroundBrush}" 
-                            BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,5">
-                        <TextBlock Text="{Binding Editor.StatusText}" Foreground="{StaticResource TextDimBrush}" FontSize="11.5" />
+                    <Border Grid.Row="1" Background="{DynamicResource BackgroundBrush}" 
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,5">
+                        <TextBlock Text="{Binding Editor.StatusText}" Foreground="{DynamicResource TextDimBrush}" FontSize="11.5" />
                     </Border>
 
                     <!-- 编辑器 + 预览 容器 -->
-                    <Grid Grid.Row="2" x:Name="EditorPreviewContainer" Background="{StaticResource BackgroundBrush}">
+                    <Grid Grid.Row="2" x:Name="EditorPreviewContainer" Background="{DynamicResource BackgroundBrush}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="EditorCol" Width="*" />
                             <ColumnDefinition x:Name="SplitterCol" Width="Auto" />
@@ -409,7 +426,7 @@
                             <GridSplitter.Template>
                                 <ControlTemplate TargetType="GridSplitter">
                                     <Border Background="Transparent" Cursor="SizeWE">
-                                        <Border Background="{StaticResource BorderBrush}" 
+                                        <Border Background="{DynamicResource BorderBrush}" 
                                                 Width="1" HorizontalAlignment="Center" VerticalAlignment="Stretch" />
                                     </Border>
                                 </ControlTemplate>
@@ -446,7 +463,7 @@
                     <TextBlock Text="{Binding Editor.StatusText}" />
                 </StatusBarItem>
                 <StatusBarItem Grid.Column="3" Margin="12,0,0,0">
-                    <TextBlock Text="WebForge" Foreground="{StaticResource AccentBrush}" />
+                    <TextBlock Text="WebForge" Foreground="{DynamicResource AccentBrush}" />
                 </StatusBarItem>
             </StatusBar>
         </Grid>

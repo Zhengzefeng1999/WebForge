@@ -80,6 +80,7 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand CommitCommand { get; }
     public RelayCommand ShowLogCommand { get; }
     public RelayCommand ToggleLayoutCommand { get; }
+    public RelayCommand RefreshCommand { get; }
 
     public MainViewModel()
     {
@@ -92,6 +93,7 @@ public class MainViewModel : ViewModelBaseWithCommands
         CommitCommand = CreateCommand(CommitWithDialog, () => _git != null);
         ShowLogCommand = CreateCommand(ShowGitLog, () => _git != null);
         ToggleLayoutCommand = CreateCommand(ToggleLayout);
+        RefreshCommand = CreateCommand(RefreshFileTree);
     }
 
     // ═══════ Vault 操作 ═══════

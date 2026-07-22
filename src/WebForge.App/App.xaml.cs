@@ -1,13 +1,79 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 
 namespace WebForge.App;
 
 public partial class App : System.Windows.Application
 {
+    /// <summary>
+    /// 可用主题列表 (名称, 图标, 文件名)
+    /// </summary>
+    public static readonly (string Name, string Icon, string File)[] Themes =
+    [
+        ("极光暗夜", "🌌", "AuroraDark.xaml"),
+        ("森林幽暗", "🌲", "ForestDark.xaml"),
+        ("深海暗蓝", "🌊", "OceanDark.xaml"),
+        ("暮光暖暗", "🌅", "SunsetDark.xaml"),
+    ];
+
+    public static int CurrentThemeIndex { get; private set; } = 0;
+
+    public static void SwitchTheme(int index)
+    {
+        if (index < 0 || index >= Themes.Length) return;
+        CurrentThemeIndex = index;
+
+        var app = (App)Current;
+
+        // 保存转换器（覆盖 Resources 后会丢失）
+        var boolVis = app.Resources["BoolToVisibility"];
+        var colorToBrush = app.Resources["ColorToBrush"];
+
+        // 整体替换 Resources 以强制所有 StaticResource 重新解析
+        app.Resources = new ResourceDictionary
+        {
+            MergedDictionaries =
+            {
+                new ResourceDictionary
+                {
+                    Source = new Uri($"Themes/{Themes[index].File}", UriKind.Relative)
+                }
+            }
+        };
+        app.Resources["BoolToVisibility"] = boolVis;
+        app.Resources["ColorToBrush"] = colorToBrush;
+
+        // 持久化
+        var settings = LoadSettings();
+        settings.ThemeIndex = index;
+        SaveSettings(settings);
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 恢复上次主题（通过整体替换来生效）
+        var settings = LoadSettings();
+        if (settings.ThemeIndex > 0 && settings.ThemeIndex < Themes.Length)
+        {
+            CurrentThemeIndex = settings.ThemeIndex;
+            var boolVis = Resources["BoolToVisibility"];
+            var colorToBrush = Resources["ColorToBrush"];
+            Resources = new ResourceDictionary
+            {
+                MergedDictionaries =
+                {
+                    new ResourceDictionary
+                    {
+                        Source = new Uri($"Themes/{Themes[settings.ThemeIndex].File}", UriKind.Relative)
+                    }
+                }
+            };
+            Resources["BoolToVisibility"] = boolVis;
+            Resources["ColorToBrush"] = colorToBrush;
+        }
+
         // 全局异常处理
         AppDomain.CurrentDomain.UnhandledException += (s, args) =>
         {
@@ -45,9 +111,38 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
     }
+
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "WebForge", "settings.json");
+
+    public static AppSettings LoadSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                var json = File.ReadAllText(SettingsPath);
+                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            }
+        }
+        catch { }
+        return new AppSettings();
+    }
+
+    public static void SaveSettings(AppSettings settings)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(SettingsPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings));
+        }
+        catch { }
+    }
 }
 
-internal class AppSettings
+public class AppSettings
 {
     public string? LastVaultPath { get; set; }
     public int ThemeIndex { get; set; } = 0;

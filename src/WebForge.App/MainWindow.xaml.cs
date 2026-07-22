@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -24,11 +23,6 @@ public partial class MainWindow : Window
     private WebView2? _previewWebView;
 
     private string _viewMode = "preview";
-
-    // 持久化设置路径
-    private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WebForge", "settings.json");
 
     public MainWindow()
     {
@@ -107,41 +101,14 @@ public partial class MainWindow : Window
 
     private static string? LoadLastVaultPath()
     {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                var json = File.ReadAllText(SettingsPath);
-                var settings = JsonSerializer.Deserialize<AppSettings>(json);
-                return settings?.LastVaultPath;
-            }
-        }
-        catch { }
-        return null;
+        return App.LoadSettings().LastVaultPath;
     }
 
     private static void SaveLastVaultPath(string path)
     {
-        try
-        {
-            var dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            
-            // 读取现有设置（保留主题等）
-            AppSettings settings;
-            if (File.Exists(SettingsPath))
-            {
-                var json = File.ReadAllText(SettingsPath);
-                settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
-            }
-            else
-            {
-                settings = new AppSettings();
-            }
-            settings.LastVaultPath = path;
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings));
-        }
-        catch { }
+        var settings = App.LoadSettings();
+        settings.LastVaultPath = path;
+        App.SaveSettings(settings);
     }
 
     // ═══════ 标题栏 ═══════
@@ -259,6 +226,7 @@ public partial class MainWindow : Window
     // ═══════ 文件夹操作 ═══════
 
     private void BtnNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
+    private void BtnRefresh_Click(object sender, RoutedEventArgs e) => RefreshSidebar();
     private void MenuNewFolder_Click(object sender, RoutedEventArgs e) => CreateNewFolder();
     private void MenuNewFile_Click(object sender, RoutedEventArgs e) => CreateNewFile();
     private void MenuDelete_Click(object sender, RoutedEventArgs e) => DeleteSelected();
@@ -634,7 +602,9 @@ public partial class MainWindow : Window
 
     private void BtnTheme_Click(object sender, RoutedEventArgs e)
     {
-        _viewModel.StatusText = "🎨 主题切换功能暂不可用";
+        var next = (App.CurrentThemeIndex + 1) % App.Themes.Length;
+        App.SwitchTheme(next);
+        _viewModel.StatusText = $"🎨 已切换主题：{App.Themes[next].Icon} {App.Themes[next].Name}";
     }
 
     // ═══════ 网页抓取 ═══════
@@ -742,6 +712,7 @@ public partial class MainWindow : Window
         var hasVault = _viewModel.Vault != null;
         var hasFiles = _viewModel.Sidebar.RootNodes.Count > 0;
         EmptyState.Visibility = (!hasVault || !hasFiles) ? Visibility.Visible : Visibility.Collapsed;
+        FileTreeScroller.Visibility = (hasVault && hasFiles) ? Visibility.Visible : Visibility.Collapsed;
         FileTree.Visibility = (hasVault && hasFiles) ? Visibility.Visible : Visibility.Collapsed;
 
         // 更新空状态文字
@@ -756,6 +727,13 @@ public partial class MainWindow : Window
                 (hint.Children[2] as TextBlock)!.Text = "把 HTML 文件拖到此处，或点击「新建」";
             }
         }
+    }
+
+    private void RefreshSidebar()
+    {
+        _viewModel.RefreshFileTree();
+        UpdateFileTreeVisibility();
+        _viewModel.StatusText = "🔄 文件夹已刷新";
     }
 
     // ═══════ 拖拽导入 HTML ═══════
