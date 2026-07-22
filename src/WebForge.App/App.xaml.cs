@@ -7,6 +7,11 @@ namespace WebForge.App;
 
 public partial class App : System.Windows.Application
 {
+    static App()
+    {
+        // 注册 GBK 等额外编码（中文终端需要）
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    }
     /// <summary>
     /// 可用主题列表 (名称, 图标, 文件名)
     /// </summary>
@@ -16,6 +21,10 @@ public partial class App : System.Windows.Application
         ("森林幽暗", "🌲", "ForestDark.xaml"),
         ("深海暗蓝", "🌊", "OceanDark.xaml"),
         ("暮光暖暗", "🌅", "SunsetDark.xaml"),
+        ("莫兰迪浅米", "🍂", "MorandiBeige.xaml"),
+        ("莫兰迪灰绿", "🌿", "MorandiSage.xaml"),
+        ("莫兰迪暗灰", "🪨", "MorandiCharcoal.xaml"),
+        ("莫兰迪灰蓝", "🪻", "MorandiSlate.xaml"),
     ];
 
     public static int CurrentThemeIndex { get; private set; } = 0;

@@ -21,8 +21,8 @@
     <SolidColorBrush x:Key="OverlayBrush" Color="#363d36" />
     <SolidColorBrush x:Key="BorderBrush" Color="#3b4a3b" />
     <SolidColorBrush x:Key="TextBrush" Color="#c5d5c0" />
-    <SolidColorBrush x:Key="TextDimBrush" Color="#6b7a66" />
-    <SolidColorBrush x:Key="TextMutedBrush" Color="#4a5546" />
+    <SolidColorBrush x:Key="TextDimBrush" Color="#8a9a85" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#5a6a55" />
     <SolidColorBrush x:Key="AccentBrush" Color="#7ac07a" />
     <SolidColorBrush x:Key="AccentHoverBrush" Color="#8fd08f" />
     <SolidColorBrush x:Key="AccentPressedBrush" Color="#5aa85a" />

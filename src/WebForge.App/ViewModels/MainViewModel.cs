@@ -53,6 +53,7 @@ public class MainViewModel : ViewModelBaseWithCommands
     public SidebarViewModel Sidebar { get; } = new();
     public EditorViewModel Editor { get; } = new();
     public SyncViewModel Sync { get; } = new();
+    public TerminalViewModel Terminal { get; } = new();
 
     // 属性
     public VaultService? Vault => _vault;
@@ -81,6 +82,7 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand ShowLogCommand { get; }
     public RelayCommand ToggleLayoutCommand { get; }
     public RelayCommand RefreshCommand { get; }
+    public RelayCommand ToggleTerminalCommand { get; }
 
     public MainViewModel()
     {
@@ -94,6 +96,7 @@ public class MainViewModel : ViewModelBaseWithCommands
         ShowLogCommand = CreateCommand(ShowGitLog, () => _git != null);
         ToggleLayoutCommand = CreateCommand(ToggleLayout);
         RefreshCommand = CreateCommand(RefreshFileTree);
+        ToggleTerminalCommand = CreateCommand(ToggleTerminal);
     }
 
     // ═══════ Vault 操作 ═══════
@@ -481,5 +484,12 @@ public class MainViewModel : ViewModelBaseWithCommands
     public void ToggleLayout()
     {
         Editor.ToggleLayout();
+    }
+
+    public void ToggleTerminal()
+    {
+        Terminal.IsVisible = !Terminal.IsVisible;
+        if (Terminal.IsVisible && Vault != null)
+            Terminal.WorkingDirectory = Vault.VaultPath;
     }
 }

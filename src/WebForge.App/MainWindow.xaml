@@ -26,6 +26,7 @@
         <KeyBinding Modifiers="Ctrl" Key="O" Command="{Binding OpenVaultCommand}" />
         <KeyBinding Key="Delete" Command="{Binding DeleteFileCommand}" />
         <KeyBinding Key="F5" Command="{Binding RefreshCommand}" />
+        <KeyBinding Modifiers="Ctrl" Key="Oem3" Command="{Binding ToggleTerminalCommand}" />
     </Window.InputBindings>
 
     <Border Background="{DynamicResource BackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
@@ -115,8 +116,19 @@
                         <Separator />
 
                         <!-- 抓取 -->
-                        <Button x:Name="BtnScrape" Click="BtnScrape_Click" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,0,0"
+                        <Button x:Name="BtnScrape" Click="BtnScrape_Click" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,4,0"
                                 Style="{StaticResource ToolBarButtonStyle}">🔗 抓取</Button>
+
+                        <Separator />
+
+                        <!-- 终端 -->
+                        <Button x:Name="BtnToggleTerminal" Click="BtnToggleTerminal_Click" 
+                                ToolTip="切换终端面板 (Ctrl+`)" Margin="4,0,0,0"
+                                Style="{StaticResource ToolBarButtonStyle}">
+                            <Button.Content>
+                                <TextBlock Text="&gt;_ 终端" FontSize="12" />
+                            </Button.Content>
+                        </Button>
                     </StackPanel>
 
                     <Border Grid.Column="1" Background="{DynamicResource Surface2Brush}" CornerRadius="4" 
@@ -364,6 +376,8 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <!-- 标签栏 -->
@@ -436,6 +450,99 @@
                         <!-- 预览面板 -->
                         <Border Grid.Column="2" x:Name="PreviewPanel" Background="White" />
                     </Grid>
+
+                    <!-- 终端分割线 -->
+                    <GridSplitter Grid.Row="3" x:Name="TerminalSplitter" Height="5"
+                                  HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                                  Background="Transparent" Visibility="Collapsed">
+                        <GridSplitter.Template>
+                            <ControlTemplate TargetType="GridSplitter">
+                                <Border Background="Transparent">
+                                    <Border Background="{DynamicResource BorderBrush}" 
+                                            Height="1" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </GridSplitter.Template>
+                    </GridSplitter>
+
+                    <!-- 终端面板 -->
+                    <Border Grid.Row="4" x:Name="TerminalPanel"
+                            Background="{DynamicResource BackgroundBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
+                            Height="0" MinHeight="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <!-- 终端标题栏 -->
+                            <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}"
+                                    Padding="10,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&gt;_ 终端" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                                        <Border Background="{DynamicResource Surface2Brush}" CornerRadius="3"
+                                                Padding="6,1" Margin="10,0,0,0">
+                                            <TextBlock Text="{Binding Terminal.ShellLabel}" FontSize="10.5"
+                                                       Foreground="{DynamicResource TextDimBrush}" FontFamily="Consolas" />
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="BtnToggleShell" Click="BtnToggleShell_Click"
+                                                ToolTip="切换 cmd / PowerShell"
+                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Padding="6,2" FontSize="10.5">🔄</Button>
+                                        <Button x:Name="BtnClearTerminal" Click="BtnClearTerminal_Click"
+                                                ToolTip="清除终端输出"
+                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Padding="6,2" FontSize="10.5">🗑</Button>
+                                        <Button x:Name="BtnCloseTerminal" Click="BtnCloseTerminal_Click"
+                                                ToolTip="关闭终端"
+                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Padding="6,2" FontSize="10.5">✕</Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- 终端输出 -->
+                            <RichTextBox Grid.Row="1" x:Name="TerminalOutputBox"
+                                         IsReadOnly="True" IsReadOnlyCaretVisible="False"
+                                         FontFamily="Consolas, Cascadia Code, monospace"
+                                         FontSize="12.5" Padding="10,6"
+                                         Foreground="{DynamicResource TextBrush}"
+                                         Background="{DynamicResource BackgroundBrush}"
+                                         BorderThickness="0"
+                                         VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Auto">
+                            </RichTextBox>
+
+                            <!-- 终端输入 -->
+                            <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
+                                    Padding="10,4">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&gt;" FontFamily="Consolas" FontSize="13"
+                                               Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"
+                                               Margin="0,0,8,0" />
+                                    <TextBox Grid.Column="1" x:Name="TerminalInput"
+                                             Background="Transparent" BorderThickness="0"
+                                             FontFamily="Consolas, Cascadia Code, monospace"
+                                             FontSize="13" Padding="0,4"
+                                             Foreground="{DynamicResource TextBrush}"
+                                             CaretBrush="{DynamicResource AccentBrush}"
+                                             PreviewKeyDown="TerminalInput_PreviewKeyDown" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
                 </Grid>
             </Grid>
 

@@ -35,6 +35,11 @@ public partial class MainWindow : Window
         _viewModel.Sidebar.FileTreeUpdated += () => Dispatcher.Invoke(UpdateFileTreeVisibility);
         _viewModel.Sidebar.OnSearchTextChanged += OnSearchTextChanged;
         _viewModel.Editor.OnContentChanged += OnPreviewContentChanged;
+        _viewModel.Terminal.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(TerminalViewModel.IsVisible))
+                Dispatcher.Invoke(UpdateTerminalVisibility);
+        };
 
         _viewModel.PropertyChanged += (s, e) =>
         {
@@ -95,6 +100,7 @@ public partial class MainWindow : Window
         _webViewManager?.Dispose();
         _apiServer?.Dispose();
         _viewModel.Git?.Dispose();
+        _viewModel.Terminal.Kill();
     }
 
     // ═══════ 持久化：记住上次 Vault ═══════
@@ -734,6 +740,136 @@ public partial class MainWindow : Window
         _viewModel.RefreshFileTree();
         UpdateFileTreeVisibility();
         _viewModel.StatusText = "🔄 文件夹已刷新";
+    }
+
+    // ═══════ 终端 ═══════
+
+    private void BtnToggleTerminal_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.ToggleTerminal();
+    }
+
+    private void BtnCloseTerminal_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Terminal.IsVisible = false;
+    }
+
+    private void BtnClearTerminal_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Terminal.Clear();
+    }
+
+    private void BtnToggleShell_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.Terminal.ToggleShell();
+    }
+
+    private void TerminalInput_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            var cmd = TerminalInput.Text;
+            TerminalInput.Clear();
+
+            if (_viewModel.Terminal.IsInteractive(cmd))
+            {
+                AppendTerminalLine($"{GetPrompt()} {cmd}");
+                AppendTerminalLine("→ 在新窗口中运行...", WarnBrush);
+                _viewModel.Terminal.RunExternal(cmd);
+            }
+            else
+            {
+                _viewModel.Terminal.RunCommand(cmd);
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up)
+        {
+            var hist = _viewModel.Terminal.NavigateHistory(-1);
+            if (hist != null) TerminalInput.Text = hist;
+            TerminalInput.CaretIndex = TerminalInput.Text.Length;
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down)
+        {
+            var hist = _viewModel.Terminal.NavigateHistory(1);
+            if (hist != null) TerminalInput.Text = hist;
+            TerminalInput.CaretIndex = TerminalInput.Text.Length;
+            e.Handled = true;
+        }
+        else
+        {
+            _viewModel.Terminal.ResetHistoryIndex();
+        }
+    }
+
+    private static readonly SolidColorBrush WarnBrush = new(Color.FromRgb(0xe0, 0xaf, 0x68));
+
+    private void AppendTerminalLine(string text, SolidColorBrush? fg = null)
+    {
+        _viewModel.Terminal.Segments.Add(new TerminalSegment { Text = text + "\n", Foreground = fg });
+        _viewModel.Terminal.NotifyOutputChanged();
+    }
+
+    private string GetPrompt()
+    {
+        var dir = _viewModel.Terminal.WorkingDirectory ?? "";
+        return dir + ">";
+    }
+
+    private void UpdateTerminalVisibility()
+    {
+        var visible = _viewModel.Terminal.IsVisible;
+        TerminalPanel.Height = visible ? 200 : 0;
+        TerminalPanel.MinHeight = visible ? 100 : 0;
+        TerminalSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (visible)
+        {
+            TerminalInput.Focus();
+            // 开始渲染终端输出
+            _ = RenderTerminalOutputAsync();
+        }
+    }
+
+    private async Task RenderTerminalOutputAsync()
+    {
+        // 订阅输出变化，动态渲染到 RichTextBox
+        var lastCount = 0;
+        while (_viewModel.Terminal.IsVisible)
+        {
+            var segments = _viewModel.Terminal.Segments;
+            if (segments.Count != lastCount)
+            {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    var doc = TerminalOutputBox.Document;
+                    for (int i = lastCount; i < segments.Count; i++)
+                    {
+                        var seg = segments[i];
+                        var run = new System.Windows.Documents.Run(seg.Text)
+                        {
+                            Foreground = seg.Foreground ??
+                                (SolidColorBrush)FindResource("TextBrush"),
+                            FontWeight = seg.IsBold ? FontWeights.Bold : FontWeights.Normal,
+                        };
+                        var para = new System.Windows.Documents.Paragraph(run)
+                        {
+                            Margin = new Thickness(0),
+                            LineHeight = 1,
+                        };
+                        doc.Blocks.Add(para);
+                    }
+                    lastCount = segments.Count;
+                    TerminalOutputBox.ScrollToEnd();
+                });
+            }
+            await Task.Delay(100);
+        }
+    }
+
+    private void ScrollTerminalToEnd()
+    {
+        TerminalOutputBox.ScrollToEnd();
     }
 
     // ═══════ 拖拽导入 HTML ═══════
