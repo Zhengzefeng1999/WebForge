@@ -74,7 +74,7 @@
   <h1>⛏️ Web<span>Forge</span></h1>
   <p>HTML 收藏管理器 · 把网页锻造成你的知识利器</p>
   <div>
-    <span class="badge"><span class="dot dot-green"></span> v2.1</span>
+    <span class="badge"><span class="dot dot-green"></span> v2.2</span>
     <span class="badge"><span class="dot dot-blue"></span> 本地优先 · GitHub 同步</span>
   </div>
 </header>
@@ -101,12 +101,18 @@
   <tr><td><kbd>Ctrl+O</kbd></td><td>打开 Vault</td></tr>
   <tr><td><kbd>Ctrl+N</kbd></td><td>新建 HTML</td></tr>
   <tr><td><kbd>Ctrl+S</kbd></td><td>保存</td></tr>
+  <tr><td><kbd>F5</kbd></td><td>刷新文件树</td></tr>
+  <tr><td><kbd>F2</kbd></td><td>重命名选中文件/文件夹</td></tr>
   <tr><td><kbd>Delete</kbd></td><td>删除选中项</td></tr>
+  <tr><td><kbd>Ctrl+W</kbd></td><td>关闭当前标签页（或中键点击标签）</td></tr>
+  <tr><td><kbd>Ctrl+`</kbd></td><td>切换终端面板</td></tr>
   <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>手动提交（Commit）</td></tr>
   <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>查看提交历史</td></tr>
   <tr><td><kbd>Ctrl+Shift+P</kbd></td><td>Push 到 GitHub</td></tr>
   <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>从 GitHub Pull</td></tr>
 </table>
+
+<div class="tip">焦点在 Monaco 编辑器或预览页内时，上述快捷键同样生效（经 WebView 内部转发，无需先点回窗口）。</div>
 
 <!-- ═══ Vault & 文件管理 ═══ -->
 <h2>Vault 与文件管理（仿 Obsidian）</h2>
@@ -115,10 +121,10 @@
 <p>左侧面板展示 Vault 的完整目录结构：<strong>文件夹 = 分类，HTML 文件 = 笔记</strong>。系统目录（<code>_templates</code>、<code>.webforge</code>）自动隐藏。</p>
 
 <h3>展开/折叠箭头</h3>
-<p>有子节点的文件夹显示 <strong>▶ 箭头</strong>，点击展开为 ▼，再点击折叠。叶子文件不显示箭头。鼠标悬浮箭头变蓝色高亮。</p>
+<p>有子节点的文件夹显示 <strong>▶ 箭头</strong>，点击展开为 ▼，再点击折叠。叶子文件不显示箭头。</p>
 
-<h3>水平滚动条</h3>
-<p>文件名过长时自动出现<strong>水平滚动条</strong>，不再截断为 <code>...</code>，可以左右滑动查看完整路径和文件名。垂直方向同样有滚动条。</p>
+<h3>长文件名</h3>
+<p>文件名过长时自动<strong>省略号截断</strong>，鼠标悬停显示<strong>完整名称 ToolTip</strong>。文件树始终适配侧栏宽度，不会被长文件名顶到右侧。</p>
 
 <h3>拖拽移动</h3>
 <p>在文件树中<strong>直接拖动</strong>文件或文件夹到目标文件夹上，即可移动归类：</p>
@@ -129,7 +135,7 @@
                      📄 Grid.html  ← 从外部拖入</code></pre>
 
 <h3>多标签页</h3>
-<p>编辑器支持同时打开多个 HTML 文件，顶部标签栏显示文件名 + ✕ 关闭按钮。点击左侧文件打开新标签或切换到已有标签。</p>
+<p>编辑器支持同时打开多个 HTML 文件，顶部标签栏显示文件名 + ✕ 关闭按钮。点击左侧文件打开新标签或切换到已有标签。<strong>中键点击标签</strong>或 <kbd>Ctrl+W</kbd> 直接关闭当前标签。悬停标签可查看完整文件路径。</p>
 
 <h3>右键菜单</h3>
 <table>
@@ -137,6 +143,7 @@
   <tr><td>📄 在此新建 HTML</td><td>在选中文件夹内创建空白页面</td></tr>
   <tr><td>📂 在此新建子文件夹</td><td>在选中文件夹内创建子目录</td></tr>
   <tr><td>🔍 在此文件夹中搜索</td><td>限定搜索范围到该文件夹</td></tr>
+  <tr><td>✏️ 重命名 (F2)</td><td>重命名文件（自动保留 .html 后缀）或文件夹</td></tr>
   <tr><td>🗑️ 删除</td><td>删除文件或文件夹（含内容）</td></tr>
 </table>
 
@@ -163,27 +170,29 @@
 [预览] 按钮循环：
   源码 → 分屏 → 预览 → 源码</code></pre>
 
-<div class="tip">分屏模式下中间分割线可拖动调整比例。编辑器内容变更 300ms 内自动刷新预览。</div>
+<div class="tip">分屏模式下中间分割线可拖动调整比例。编辑内容防抖 800ms 后自动刷新预览；纯源码模式下预览暂停刷新（切回分屏/预览时自动补刷）。</div>
 
 <!-- ═══ 编辑 & 预览 ═══ -->
 <h2>Monaco 编辑器</h2>
-<p>内置 VS Code 同款编辑器：HTML/CSS/JS 语法高亮、自动补全、Emmet、代码折叠、多光标、MiniMap。</p>
+<p>内置 VS Code 同款编辑器：HTML/CSS/JS 语法高亮、自动补全、Emmet、代码折叠、多光标、MiniMap。编辑器配色<strong>跟随应用主题</strong>（浅色主题自动用亮色编辑器）。分屏/窗口缩放时编辑器自动重新布局，滚动条始终贴合编辑区右缘。</p>
 
 <div class="warn">另一台设备 clone 后 Monaco Editor 不存在（已加入 .gitignore），编译前需先运行 <code>scripts\setup-monaco.bat</code> 下载。编译时若缺失会直接报错提示。</div>
 
 <!-- ═══ 主题系统 ═══ -->
 <h2>主题系统</h2>
 
-<p>工具栏点击 <strong>🎨 主题</strong> 按钮循环切换，选择自动记住，下次启动恢复。</p>
+<p>工具栏点击 <strong>🎨 主题</strong> 按钮循环切换，选择自动记住，下次启动恢复。编辑器（Monaco）配色跟随当前主题。</p>
 
 <table>
   <tr><th>主题</th><th>类型</th><th>风格</th></tr>
-  <tr><td>🌙 极光暗夜</td><td>暗色</td><td>深蓝黑底 + 蓝紫高亮（默认）</td></tr>
-  <tr><td>☀️ 极光亮色</td><td>亮色</td><td>纯白底 + 蓝紫高亮</td></tr>
-  <tr><td>☕ 莫兰迪米白</td><td>亮色</td><td>暖米白底 + 灰玫瑰，低饱和高级感</td></tr>
-  <tr><td>🌙 莫兰迪暗调</td><td>暗色</td><td>暖灰黑底 + 暗调灰玫瑰</td></tr>
-  <tr><td>🌲 森系</td><td>暗色</td><td>暗绿底 + 翡翠绿高亮</td></tr>
-  <tr><td>🌅 日落暖橙</td><td>暗色</td><td>暗红底 + 暖橙高亮</td></tr>
+  <tr><td>🌌 极光暗夜</td><td>暗色</td><td>深蓝黑底 + 蓝紫高亮（默认）</td></tr>
+  <tr><td>🌲 森林幽暗</td><td>暗色</td><td>暗绿底 + 翡翠绿高亮</td></tr>
+  <tr><td>🌊 深海暗蓝</td><td>暗色</td><td>海洋青暗色</td></tr>
+  <tr><td>🌅 暮光暖暗</td><td>暗色</td><td>暖橙暗色</td></tr>
+  <tr><td>🍂 莫兰迪浅米</td><td>浅色</td><td>暖米白 + 灰玫瑰，低饱和高级感</td></tr>
+  <tr><td>🌿 莫兰迪灰绿</td><td>浅色</td><td>鼠尾草绿浅色</td></tr>
+  <tr><td>🪨 莫兰迪暗灰</td><td>暗色</td><td>炭灰棕暗色</td></tr>
+  <tr><td>🪻 莫兰迪灰蓝</td><td>暗色</td><td>雾灰蓝暗色</td></tr>
 </table>
 
 <h3>莫兰迪色系</h3>
@@ -191,14 +200,15 @@
 
 <h3>架构</h3>
 <pre><code>Themes/
-├── AuroraDark.xaml   ← 极光暗夜颜色
-├── AuroraLight.xaml  ← 极光亮色颜色
-├── MorandiLight.xaml ← 莫兰迪米白颜色
-├── MorandiDark.xaml  ← 莫兰迪暗调颜色
-├── Forest.xaml       ← 森系颜色
-├── Sunset.xaml       ← 日落暖橙颜色
-└── Styles.xaml       ← 共享控件模板（所有主题共用）</code></pre>
-<p>切换时只替换颜色字典，样式不动，瞬间生效。</p>
+├── AuroraDark.xaml     ← 极光暗夜
+├── ForestDark.xaml     ← 森林幽暗
+├── OceanDark.xaml      ← 深海暗蓝
+├── SunsetDark.xaml     ← 暮光暖暗
+├── MorandiBeige.xaml   ← 莫兰迪浅米
+├── MorandiSage.xaml    ← 莫兰迪灰绿
+├── MorandiCharcoal.xaml← 莫兰迪暗灰
+└── MorandiSlate.xaml   ← 莫兰迪灰蓝</code></pre>
+<p>每套主题自带完整配色与控件模板（含垂直/水平滚动条），切换时整体替换资源字典，瞬间生效。</p>
 
 <!-- ═══ GitHub 同步 ═══ -->
 <h2>GitHub 同步</h2>
@@ -266,11 +276,17 @@
 <h4>Q: Push 报错？</h4>
 <p>常见原因：① 没先 commit（WebForge 会自动处理）② Token 权限不够（需勾选 repo）③ 网络问题。</p>
 
+<h4>Q: 关闭窗口时没保存会丢吗？</h4>
+<p>不会。有未保存修改时关闭窗口会弹出提示：<strong>「是」全部保存后退出 /「否」放弃修改 /「取消」继续编辑</strong>。另外关闭单个脏标签页时也会先确认。</p>
+
+<h4>Q: 文件树里长文件名显示不全？</h4>
+<p>v2.2 起长文件名以省略号截断显示，鼠标悬停可看完整名称（ToolTip）。文件树始终贴住左侧，不会被顶到右侧。</p>
+
 <h4>Q: 怎么切换主题？</h4>
 <p>工具栏点击「🎨 主题」循环切换 8 套主题（极光/森林/深海/暮光暗色 + 莫兰迪浅米/灰绿/暗灰/灰蓝）。选择自动记住。</p>
 
 <h4>Q: 怎么发给别人？</h4>
-<p>直接发 <code>WebForge.exe</code>（92MB），对方双击即用。</p>
+<p>直接发 <code>WebForge.exe</code>（91MB），对方双击即用。</p>
 
 <h4>Q: 能放 Markdown 吗？</h4>
 <p>目前仅支持 HTML。未来可扩展。</p>
@@ -278,7 +294,7 @@
 </div>
 
 <footer>
-  <p>⛏️ WebForge v2.1 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
+  <p>⛏️ WebForge v2.2 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
   <p style="margin-top:6px">本地优先 · 纯文本 · 开源免费 · 八套主题 · Git 全功能</p>
 </footer>
 
