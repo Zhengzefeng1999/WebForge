@@ -261,6 +261,10 @@
 <h2>网页抓取</h2>
 <p>URL → 下载 HTML → CSS 内联 → 图片转 base64 → 单文件保存。图片上限 2MB，JS 不下载。</p>
 
+<h3>微信公众号文章</h3>
+<p>支持 <code>mp.weixin.qq.com/s/xxx</code> 链接：懒加载图片（<code>data-src</code>）自动抓取内联；无扩展名的 mmbiz 图片 URL 通过路径段 / <code>wx_fmt</code> 参数 / <code>data-type</code> 属性识别格式；标题从 <code>og:title</code> 回退并回填。超过 2MB 的动图保留远程引用。</p>
+<div class="tip">偶发「环境异常」验证页（微信对频繁访问触发）：状态栏会提示，稍等重试即可。</div>
+
 <!-- ═══ 常见问题 ═══ -->
 <h2>常见问题</h2>
 

@@ -1,6 +1,7 @@
 using HtmlAgilityPack;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace WebForge.Core.Services;
 
@@ -39,6 +40,11 @@ public class ScraperService
 
             var html = await response.Content.ReadAsStringAsync();
 
+            // 微信公众号反爬验证页/登录墙检测（页面有内容但可能不完整）
+            string? warning = null;
+            if (html.Contains("环境异常") || html.Contains("请在微信客户端打开链接"))
+                warning = "目标页面疑似返回微信验证页，内容可能不完整";
+
             // 确定基础 URI（处理 <base> 标签和重定向后的最终 URL）
             var baseUri = response.RequestMessage?.RequestUri ?? new Uri(url);
 
@@ -66,12 +72,16 @@ public class ScraperService
                 }
             }
 
+            // 先提取标题（ExtractTitle 会顺带回填空 <title>，必须在序列化之前调用）
+            var title = ExtractTitle(doc);
+
             return new ScrapeResult
             {
                 Success = true,
                 Html = doc.DocumentNode.OuterHtml,
-                Title = ExtractTitle(doc),
+                Title = title,
                 SourceUrl = url,
+                Warning = warning,
             };
         }
         catch (Exception ex)
@@ -114,10 +124,19 @@ public class ScraperService
 
     private async Task InlineImagesAsync(HtmlDocument doc, Uri baseUri)
     {
-        var images = doc.DocumentNode.SelectNodes("//img[@src]")?.ToList() ?? [];
+        var images = doc.DocumentNode.SelectNodes("//img")?.ToList() ?? [];
         foreach (var img in images)
         {
+            // 懒加载图片：微信公众号文章的图真实地址在 data-src，
+            // src 为空或是透明占位图（data:image/gif;base64,R0lGOD...）时改用 data-src
             var src = img.GetAttributeValue("src", "");
+            var dataSrc = img.GetAttributeValue("data-src", "");
+            if (!string.IsNullOrWhiteSpace(dataSrc) &&
+                (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)))
+            {
+                src = dataSrc;
+            }
+
             if (string.IsNullOrWhiteSpace(src)) continue;
 
             // 跳过已经是 data URI 的
@@ -128,25 +147,21 @@ public class ScraperService
                 var imgUri = ResolveUri(src, baseUri);
                 if (imgUri == null) continue;
 
-                var ext = Path.GetExtension(imgUri.AbsolutePath).ToLowerInvariant();
-                if (!InlineableImageExtensions.Contains(ext)) continue;
+                var ext = DetectImageFormat(imgUri, img);
+                if (ext == null) continue;
 
-                var bytes = await _http.GetByteArrayAsync(imgUri);
+                // 带 Referer 请求（部分 CDN 校验来源，如 mmbiz.qpic.cn）
+                using var req = new HttpRequestMessage(HttpMethod.Get, imgUri);
+                req.Headers.Referrer = baseUri;
+                var resp = await _http.SendAsync(req);
+                resp.EnsureSuccessStatusCode();
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
                 if (bytes.Length > MaxImageBytes) continue;
 
                 var base64 = Convert.ToBase64String(bytes);
-                var mime = ext switch
-                {
-                    ".png" => "image/png",
-                    ".jpg" or ".jpeg" => "image/jpeg",
-                    ".gif" => "image/gif",
-                    ".webp" => "image/webp",
-                    ".svg" => "image/svg+xml",
-                    ".ico" => "image/x-icon",
-                    _ => "image/png",
-                };
-
-                img.SetAttributeValue("src", $"data:{mime};base64,{base64}");
+                img.SetAttributeValue("src", $"data:{MimeFor(ext)};base64,{base64}");
+                if (!string.IsNullOrEmpty(dataSrc))
+                    img.Attributes.Remove("data-src"); // 已内联，去掉懒加载属性
             }
             catch
             {
@@ -154,6 +169,44 @@ public class ScraperService
             }
         }
     }
+
+    /// <summary>
+    /// 从 URL/元素推断图片格式，依次尝试：
+    /// 1. 路径扩展名（png/jpg/...）
+    /// 2. ?wx_fmt= 查询参数（微信公众号 mmbiz 图片）
+    /// 3. 路径中 /mmbiz_jpg/ 等段（mmbiz 无扩展名 URL）
+    /// 4. &lt;img&gt; 的 data-type 属性（如 data-type="gif"）
+    /// 返回如 ".png" 的扩展名，无法识别返回 null。
+    /// </summary>
+    private static string? DetectImageFormat(Uri uri, HtmlNode img)
+    {
+        var ext = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
+        if (InlineableImageExtensions.Contains(ext)) return ext;
+
+        var m = Regex.Match(uri.Query, @"wx_fmt=([a-z]+)", RegexOptions.IgnoreCase);
+        if (m.Success && InlineableImageExtensions.Contains("." + m.Groups[1].Value.ToLowerInvariant()))
+            return "." + m.Groups[1].Value.ToLowerInvariant();
+
+        m = Regex.Match(uri.AbsolutePath, @"/mmbiz_(jpg|jpeg|png|gif|webp)/", RegexOptions.IgnoreCase);
+        if (m.Success) return "." + m.Groups[1].Value.ToLowerInvariant();
+
+        var dataType = img.GetAttributeValue("data-type", "");
+        if (!string.IsNullOrWhiteSpace(dataType) && InlineableImageExtensions.Contains("." + dataType.ToLowerInvariant()))
+            return "." + dataType.ToLowerInvariant();
+
+        return null;
+    }
+
+    private static string MimeFor(string ext) => ext switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".ico" => "image/x-icon",
+        _ => "image/png",
+    };
 
     private static Uri? ResolveUri(string url, Uri baseUri)
     {
@@ -166,8 +219,24 @@ public class ScraperService
 
     private static string ExtractTitle(HtmlDocument doc)
     {
+        // 回退链：<title> → og:title（微信公众号的 <title> 常为空，标题在 og:title）
         var titleNode = doc.DocumentNode.SelectSingleNode("//title");
-        return titleNode?.InnerText?.Trim() ?? "未命名页面";
+        var title = titleNode?.InnerText?.Trim();
+
+        if (string.IsNullOrEmpty(title))
+        {
+            var og = doc.DocumentNode.SelectSingleNode("//meta[@property='og:title']");
+            title = og?.GetAttributeValue("content", "")?.Trim();
+        }
+
+        if (string.IsNullOrEmpty(title))
+            return "未命名页面";
+
+        // 回填空 <title>，让浏览器标签页有标题
+        if (titleNode != null && string.IsNullOrWhiteSpace(titleNode.InnerText))
+            titleNode.InnerHtml = System.Net.WebUtility.HtmlEncode(title);
+
+        return title;
     }
 
     public void Dispose()
@@ -183,4 +252,5 @@ public record ScrapeResult
     public string Title { get; init; } = "";
     public string SourceUrl { get; init; } = "";
     public string? Error { get; init; }
+    public string? Warning { get; init; }
 }

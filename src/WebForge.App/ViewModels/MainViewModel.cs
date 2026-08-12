@@ -356,7 +356,9 @@ public class MainViewModel : ViewModelBaseWithCommands
             _vault.CreateHtml(path, result.Html, meta);
             RefreshFileTree();
             _git?.MarkDirty();
-            StatusText = $"✅ 已抓取: {title}";
+            StatusText = string.IsNullOrEmpty(result.Warning)
+                ? $"✅ 已抓取: {title}"
+                : $"✅ 已抓取: {title}（{result.Warning}）";
             OpenFile(path);
         }
         catch (Exception ex)
