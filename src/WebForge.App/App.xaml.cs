@@ -23,8 +23,8 @@ public partial class App : System.Windows.Application
         ("暮光暖暗", "🌅", "SunsetDark.xaml", "vs-dark"),
         ("莫兰迪浅米", "🍂", "MorandiBeige.xaml", "vs"),
         ("莫兰迪灰绿", "🌿", "MorandiSage.xaml", "vs"),
-        ("莫兰迪暗灰", "🪨", "MorandiCharcoal.xaml", "vs-dark"),
-        ("莫兰迪灰蓝", "🪻", "MorandiSlate.xaml", "vs-dark"),
+        ("莫兰迪暗灰", "🖤", "MorandiCharcoal.xaml", "vs-dark"),
+        ("莫兰迪灰蓝", "💠", "MorandiSlate.xaml", "vs-dark"),
     ];
 
     public static int CurrentThemeIndex { get; private set; } = 0;
