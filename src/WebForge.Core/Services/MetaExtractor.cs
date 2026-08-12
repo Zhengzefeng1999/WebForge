@@ -23,11 +23,13 @@ public static partial class MetaExtractor
 
     /// <summary>
     /// 从 HTML 文本中读取元数据。返回 null 表示无元数据。
+    /// 只认文件头部的元数据块（Index==0）；
+    /// 正文里出现的 <!--webforge 注释（如网页示例代码）不算，避免误判。
     /// </summary>
     public static HtmlDocumentMeta? Extract(string html)
     {
-        var match = MetaBlockRegex().Match(html);
-        if (!match.Success || !match.Groups["json"].Success)
+        var match = LeadingMetaBlockRegex().Match(html);
+        if (!match.Success || match.Index != 0 || !match.Groups["json"].Success)
             return null;
 
         try
@@ -42,16 +44,18 @@ public static partial class MetaExtractor
     }
 
     /// <summary>
-    /// 将元数据写入 HTML 文本头部。如果已有元数据则替换，否则在最前面插入。
+    /// 将元数据写入 HTML 文本头部。优先替换文件开头的元数据块（锚定），
+    /// 找不到则插入到最前面。注意不能全局搜索替换——
+    /// 保存的网页正文里可能含有 <pre><!--webforge ...--></pre> 之类的示例代码。
     /// </summary>
     public static string Embed(string html, HtmlDocumentMeta meta)
     {
         var metaBlock = SerializeMeta(meta);
-        var existing = MetaBlockRegex();
+        var leading = LeadingMetaBlockRegex();
 
-        if (existing.IsMatch(html))
+        if (leading.IsMatch(html))
         {
-            return existing.Replace(html, metaBlock, 1);
+            return leading.Replace(html, metaBlock, 1);
         }
 
         // 没有现成元数据 — 插入到最前面（BOM 之后、任何 < 之前）

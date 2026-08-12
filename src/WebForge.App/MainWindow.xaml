@@ -25,7 +25,9 @@
         <KeyBinding Modifiers="Ctrl+Shift" Key="H" Command="{Binding ShowLogCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="O" Command="{Binding OpenVaultCommand}" />
         <KeyBinding Key="Delete" Command="{Binding DeleteFileCommand}" />
+        <KeyBinding Key="F2" Command="{Binding RenameNodeCommand}" />
         <KeyBinding Key="F5" Command="{Binding RefreshCommand}" />
+        <KeyBinding Modifiers="Ctrl" Key="W" Command="{Binding CloseActiveTabCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Oem3" Command="{Binding ToggleTerminalCommand}" />
     </Window.InputBindings>
 
@@ -79,52 +81,52 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal">
                         <!-- 文件操作 -->
                         <Button Command="{Binding OpenVaultCommand}" ToolTip="打开 Vault 文件夹 (Ctrl+O)" Margin="0,0,4,0"
-                                Style="{StaticResource ToolBarButtonStyle}">📂 打开</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">📂 打开</Button>
                         <Button Command="{Binding NewFileCommand}" ToolTip="新建 HTML 文件 (Ctrl+N)" Margin="0,0,4,0"
-                                Style="{StaticResource ToolBarButtonStyle}">📄 新建</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">📄 新建</Button>
                         <Button Command="{Binding SaveFileCommand}" ToolTip="保存 (Ctrl+S)" Margin="0,0,8,0"
-                                Style="{StaticResource ToolBarButtonStyle}">💾 保存</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">💾 保存</Button>
 
                         <Separator />
 
                         <!-- 视图模式 -->
                         <Button x:Name="BtnSourceMode" Click="CycleSource" ToolTip="切换源码面板" Margin="4,0,1,0"
-                                Style="{StaticResource ToolBarButtonStyle}">源码</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">源码</Button>
                         <Button x:Name="BtnPreviewMode" Click="CyclePreview" ToolTip="切换预览面板" Margin="1,0,8,0"
-                                Style="{StaticResource ToolBarButtonStyle}">👁 预览</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">👁 预览</Button>
 
                         <Separator />
 
                         <!-- Git -->
                         <Button x:Name="BtnGitConfig" Click="BtnGitConfig_Click" ToolTip="配置 GitHub 同步" Margin="4,0,2,0"
-                                Style="{StaticResource ToolBarButtonStyle}">🔧 配置 Git</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">🔧 配置 Git</Button>
                         <Button Command="{Binding CommitCommand}" ToolTip="提交变更 (Ctrl+Shift+C)" Margin="2,0,2,0"
-                                Style="{StaticResource ToolBarButtonStyle}">📝 提交</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">📝 提交</Button>
                         <Button Command="{Binding PullCommand}" ToolTip="从 GitHub 拉取 (Ctrl+Shift+L)" Margin="2,0,2,0"
-                                Style="{StaticResource ToolBarButtonStyle}">⬇ Pull</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">⬇ Pull</Button>
                         <Button Command="{Binding PushCommand}" ToolTip="推送到 GitHub (Ctrl+Shift+P)" Margin="2,0,2,0"
-                                Style="{StaticResource ToolBarButtonStyle}">⬆ Push</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">⬆ Push</Button>
                         <Button Command="{Binding ShowLogCommand}" ToolTip="查看提交历史 (Ctrl+Shift+H)" Margin="2,0,0,0"
-                                Style="{StaticResource ToolBarButtonStyle}">📜 历史</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">📜 历史</Button>
 
                         <Separator />
 
                         <!-- 主题切换 -->
                         <Button x:Name="BtnTheme" Click="BtnTheme_Click" ToolTip="切换主题" Margin="4,0,4,0"
-                                Style="{StaticResource ToolBarButtonStyle}">🎨 主题</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">🎨 主题</Button>
 
                         <Separator />
 
                         <!-- 抓取 -->
                         <Button x:Name="BtnScrape" Click="BtnScrape_Click" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,4,0"
-                                Style="{StaticResource ToolBarButtonStyle}">🔗 抓取</Button>
+                                Style="{DynamicResource ToolBarButtonStyle}">🔗 抓取</Button>
 
                         <Separator />
 
                         <!-- 终端 -->
                         <Button x:Name="BtnToggleTerminal" Click="BtnToggleTerminal_Click" 
                                 ToolTip="切换终端面板 (Ctrl+`)" Margin="4,0,0,0"
-                                Style="{StaticResource ToolBarButtonStyle}">
+                                Style="{DynamicResource ToolBarButtonStyle}">
                             <Button.Content>
                                 <TextBlock Text="&gt;_ 终端" FontSize="12" />
                             </Button.Content>
@@ -142,7 +144,7 @@
             <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions>
                     <!-- 左侧：文件导航面板，初始 250px -->
-                    <ColumnDefinition Width="250" MinWidth="180" MaxWidth="400" />
+                    <ColumnDefinition x:Name="SidebarCol" Width="250" MinWidth="180" MaxWidth="400" />
                     <!-- 分割线 1 -->
                     <ColumnDefinition Width="Auto" />
                     <!-- 中间：编辑器+预览，自动填满 -->
@@ -171,10 +173,10 @@
                                        FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal">
                                 <Button x:Name="BtnRefresh" Click="BtnRefresh_Click"
-                                        ToolTip="刷新文件夹状态 (F5)" Style="{StaticResource ToolBarButtonStyle}"
+                                        ToolTip="刷新文件夹状态 (F5)" Style="{DynamicResource ToolBarButtonStyle}"
                                         Padding="6,3" FontSize="11">🔄</Button>
                                 <Button x:Name="BtnNewFolder" Click="BtnNewFolder_Click"
-                                        ToolTip="新建子文件夹" Style="{StaticResource ToolBarButtonStyle}"
+                                        ToolTip="新建子文件夹" Style="{DynamicResource ToolBarButtonStyle}"
                                         Padding="6,3" FontSize="11">📂+</Button>
                             </StackPanel>
                         </Grid>
@@ -256,7 +258,7 @@
 
                         <!-- 文件树 -->
                         <ScrollViewer x:Name="FileTreeScroller"
-                                      HorizontalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollBarVisibility="Auto"
                                       CanContentScroll="False">
                         <TreeView x:Name="FileTree"
@@ -269,7 +271,7 @@
                                   PreviewMouseMove="FileTree_PreviewMouseMove"
                                   Background="Transparent" BorderThickness="0"
                                   Margin="4,0" Visibility="Collapsed"
-                                  HorizontalAlignment="Left"
+                                  HorizontalAlignment="Stretch"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                   ScrollViewer.VerticalScrollBarVisibility="Disabled">
                             <TreeView.Template>
@@ -284,6 +286,7 @@
                                     <Separator />
                                     <MenuItem Header="🔍 在文件夹中搜索" Click="MenuSearchFolder_Click" />
                                     <Separator />
+                                    <MenuItem Header="✏️ 重命名 (F2)" Click="MenuRename_Click" />
                                     <MenuItem Header="🗑️ 删除" Click="MenuDelete_Click" />
                                 </ContextMenu>
                             </TreeView.ContextMenu>
@@ -292,7 +295,7 @@
                                     <Grid Margin="0,1">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0">
                                             <TextBlock.Style>
@@ -308,7 +311,8 @@
                                             </TextBlock.Style>
                                         </TextBlock>
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" 
-                                                   FontSize="12.5" TextTrimming="CharacterEllipsis" />
+                                                   FontSize="12.5" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Name}" />
                                     </Grid>
                                 </HierarchicalDataTemplate>
                             </TreeView.Resources>
@@ -326,8 +330,9 @@
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Text="🏷️ 标签" Foreground="{DynamicResource TextDimBrush}" 
                                        FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6" />
-                            <ListBox Grid.Row="1" ItemsSource="{Binding Sidebar.Tags}"
+                            <ListBox Grid.Row="1" x:Name="TagsListBox" ItemsSource="{Binding Sidebar.Tags}"
                                      SelectedValue="{Binding Sidebar.SelectedTag}" SelectedValuePath="Name"
+                                     MouseLeftButtonDown="TagsListBox_MouseLeftButtonDown"
                                      Background="Transparent" BorderThickness="0"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
@@ -395,7 +400,8 @@
                                     <DataTemplate>
                                         <Border x:Name="TabBorder" Margin="0,0,1,0" Padding="10,5"
                                                 Background="Transparent" CornerRadius="4,4,0,0" Cursor="Hand"
-                                                MouseLeftButtonDown="Tab_Click" Tag="{Binding}">
+                                                MouseLeftButtonDown="Tab_Click" MouseDown="Tab_MouseDown" Tag="{Binding}"
+                                                ToolTip="{Binding FilePath}">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="{Binding Title}" VerticalAlignment="Center" FontSize="11.5"
                                                            Foreground="{DynamicResource TextBrush}" />
@@ -494,15 +500,15 @@
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                                         <Button x:Name="BtnToggleShell" Click="BtnToggleShell_Click"
                                                 ToolTip="切换 cmd / PowerShell"
-                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Style="{DynamicResource ToolBarButtonStyle}"
                                                 Padding="6,2" FontSize="10.5">🔄</Button>
                                         <Button x:Name="BtnClearTerminal" Click="BtnClearTerminal_Click"
                                                 ToolTip="清除终端输出"
-                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Style="{DynamicResource ToolBarButtonStyle}"
                                                 Padding="6,2" FontSize="10.5">🗑</Button>
                                         <Button x:Name="BtnCloseTerminal" Click="BtnCloseTerminal_Click"
                                                 ToolTip="关闭终端"
-                                                Style="{StaticResource ToolBarButtonStyle}"
+                                                Style="{DynamicResource ToolBarButtonStyle}"
                                                 Padding="6,2" FontSize="10.5">✕</Button>
                                     </StackPanel>
                                 </Grid>
@@ -562,9 +568,6 @@
                 </StatusBar.ItemsPanel>
                 <StatusBarItem Grid.Column="0">
                     <TextBlock Text="{Binding StatusText}" />
-                </StatusBarItem>
-                <StatusBarItem Grid.Column="1" Margin="16,0,0,0">
-                    <TextBlock Text="{Binding SyncStatus}" />
                 </StatusBarItem>
                 <StatusBarItem Grid.Column="2" Margin="16,0,0,0">
                     <TextBlock Text="{Binding Editor.StatusText}" />

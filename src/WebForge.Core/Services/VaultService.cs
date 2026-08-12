@@ -69,10 +69,15 @@ public class VaultService
 
         foreach (var filePath in Directory.EnumerateFiles(_vaultPath, "*.html", SearchOption.AllDirectories))
         {
-            var relativePath = Path.GetRelativePath(_vaultPath, filePath);
+            // 统一为正斜杠相对路径：Windows 下 GetRelativePath 返回反斜杠，
+            // 混用会导致拖拽移动/删除时的前缀匹配漏网
+            var relativePath = Path.GetRelativePath(_vaultPath, filePath).Replace('\\', '/');
             
-            // 跳过 .webforge 目录
-            if (relativePath.StartsWith(VaultConfig.ConfigDirName + Path.DirectorySeparatorChar))
+            // 跳过 .webforge 目录（配置/凭据）
+            if (relativePath.StartsWith(VaultConfig.ConfigDirName + "/"))
+                continue;
+            // 跳过 _templates 目录（模板不是页面）
+            if (relativePath.StartsWith("_templates/"))
                 continue;
 
             var fileInfo = new FileInfo(filePath);

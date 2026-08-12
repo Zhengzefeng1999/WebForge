@@ -1,6 +1,7 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Web.WebView2.Core;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 
 namespace WebForge.App.Services;
@@ -16,9 +17,19 @@ public class WebViewManager : IDisposable
     private bool _editorReady;
     private bool _previewReady;
 
+    // 预览内容通过虚拟主机 + 临时文件加载（NavigateToString 有约 2MB 上限，
+    // 超大/含特殊字符的 HTML 会抛 E_INVALIDARG "Value does not fall within the expected range"）
+    private const string PreviewHost = "preview.local";
+    private string? _previewDir;
+    private long _previewVersion;
+
     public event Action<string>? OnEditorContentChanged;
     public event Action? OnEditorReady;
     public event Action? OnPreviewReady;
+    public event Action? OnSaveRequested;
+
+    /// <summary>页面内捕获到需要转发的全局快捷键（如 "ctrl+o"、"f5"）。</summary>
+    public event Action<string>? OnAccelerator;
 
     public bool IsEditorReady => _editorReady;
     public bool IsPreviewReady => _previewReady;
@@ -55,7 +66,8 @@ public class WebViewManager : IDisposable
     }
 
     /// <summary>
-    /// 初始化预览 WebView2。
+    /// 初始化预览 WebView2。注入滚动位置保持脚本：
+    /// 编辑触发 NavigateToString 重载后自动恢复原滚动位置（通过 window.name 跨文档保存）。
     /// </summary>
     public async Task InitializePreviewAsync(WebView2 webView)
     {
@@ -64,6 +76,71 @@ public class WebViewManager : IDisposable
 
         webView.CoreWebView2.Settings.IsScriptEnabled = true;
         webView.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
+
+        // 虚拟主机映射：预览内容写临时文件后从这里加载，无大小限制
+        try
+        {
+            _previewDir = Path.Combine(Path.GetTempPath(), $"WebForgePreview_{Environment.ProcessId}");
+            Directory.CreateDirectory(_previewDir);
+            webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                PreviewHost, _previewDir, CoreWebView2HostResourceAccessKind.Allow);
+            CleanupStalePreviewDirs();
+        }
+        catch (Exception ex)
+        {
+            _previewDir = null; // 映射失败时回退 NavigateToString
+            System.Diagnostics.Debug.WriteLine($"[WebForge] preview host mapping failed: {ex}");
+            try
+            {
+                System.IO.File.AppendAllText(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebForge", "preview_init.log"),
+                    $"{DateTime.Now:O} {ex}\n");
+            }
+            catch { }
+        }
+
+        // 预览页内的全局快捷键转发（编辑器页面有自己的转发脚本）
+        webView.CoreWebView2.WebMessageReceived += OnPreviewMessageReceived;
+
+        // 每次文档创建时注入：保存/恢复滚动位置，避免预览刷新后跳到顶部
+        // （个别 WebView2 版本在初始化竞态下可能抛 E_INVALIDARG，失败不影响预览功能）
+        try
+        {
+            await webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("""
+                (function(){
+                    function save(){ try{ window.name = 'wf_scroll_' + Math.max(window.scrollY||document.documentElement.scrollTop||0,0); }catch(e){} }
+                    window.addEventListener('scroll', save, {passive:true});
+                    window.addEventListener('load', function(){
+                        try{
+                            var n = window.name || '';
+                            if(n.indexOf('wf_scroll_') === 0){
+                                var y = parseFloat(n.slice('wf_scroll_'.length));
+                                if(y > 0) window.scrollTo(0, y);
+                            }
+                        }catch(e){}
+                    });
+                    // 全局快捷键转发给宿主（WebView2 会吞掉 WPF InputBindings）
+                    document.addEventListener('keydown', function(e){
+                        var parts = [];
+                        if(e.ctrlKey) parts.push('ctrl');
+                        if(e.shiftKey) parts.push('shift');
+                        parts.push(e.key.toLowerCase());
+                        var combo = parts.join('+');
+                        var forward = ['f5','ctrl+o','ctrl+n','ctrl+s','ctrl+shift+p','ctrl+shift+l',
+                                       'ctrl+shift+c','ctrl+shift+h','ctrl+w','ctrl+`'];
+                        if(forward.indexOf(combo) >= 0){
+                            e.preventDefault();
+                            e.stopPropagation();
+                            chrome.webview.postMessage({ type: 'accelerator', data: combo });
+                        }
+                    }, true);
+                })();
+                """);
+        }
+        catch
+        {
+            // 滚动恢复/快捷键转发不可用时不阻断初始化
+        }
 
         _previewReady = true;
         OnPreviewReady?.Invoke();
@@ -78,6 +155,26 @@ public class WebViewManager : IDisposable
         await _editorWebView.CoreWebView2.ExecuteScriptAsync($"monacoBridge.setContent({escaped});");
     }
 
+    /// <summary>
+    /// 从 Monaco 实时取回编辑器内容（比防抖缓存更新，保存时用）。
+    /// 返回 null 表示编辑器未就绪或取回失败。
+    /// </summary>
+    public async Task<string?> GetEditorContent()
+    {
+        if (!_editorReady || _editorWebView == null) return null;
+        try
+        {
+            var json = await _editorWebView.CoreWebView2.ExecuteScriptAsync("monacoBridge.getContent();");
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            // ExecuteScriptAsync 对字符串返回 JSON 编码结果（带引号）
+            return JsonSerializer.Deserialize<string>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task SetEditorTheme(string theme)
     {
         if (!_editorReady || _editorWebView == null) return;
@@ -87,7 +184,26 @@ public class WebViewManager : IDisposable
     public void UpdatePreview(string html)
     {
         if (!_previewReady || _previewWebView == null) return;
-        _previewWebView.NavigateToString(html);
+        try
+        {
+            if (_previewDir != null)
+            {
+                // 写入临时文件再 Navigate：绕过 NavigateToString 的内容大小/字符限制。
+                // 每次带递增版本号参数，避免虚拟主机文件服务的缓存返回旧内容。
+                var path = Path.Combine(_previewDir, "preview.html");
+                File.WriteAllText(path, html, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                _previewVersion++;
+                _previewWebView.CoreWebView2.Navigate($"https://{PreviewHost}/preview.html?v={_previewVersion}");
+            }
+            else
+            {
+                _previewWebView.NavigateToString(html);
+            }
+        }
+        catch
+        {
+            // 预览失败不影响主流程（编辑器仍可用），下次内容变化会自动重试
+        }
     }
 
     // ═══════ JS → C# ═══════
@@ -108,7 +224,24 @@ public class WebViewManager : IDisposable
                     _editorReady = true;
                     OnEditorReady?.Invoke();
                     break;
+                case "saveRequested":
+                    OnSaveRequested?.Invoke();
+                    break;
+                case "accelerator":
+                    if (msg.Data != null) OnAccelerator?.Invoke(msg.Data);
+                    break;
             }
+        }
+        catch { }
+    }
+
+    private void OnPreviewMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            var msg = JsonSerializer.Deserialize<EditorMessage>(e.WebMessageAsJson);
+            if (msg?.Type == "accelerator" && msg.Data != null)
+                OnAccelerator?.Invoke(msg.Data);
         }
         catch { }
     }
@@ -158,13 +291,26 @@ public class WebViewManager : IDisposable
                 folding: true,
                 renderWhitespace: 'selection',
                 scrollBeyondLastLine: false,
+                // 容器尺寸变化（分屏切换/拖分割线/窗口缩放）时自动重排，
+                // 否则滚动条和 minimap 会停留在旧位置，看起来像是被预览盖住
+                automaticLayout: true,
                 smoothScrolling: true,
                 cursorBlinking: 'smooth',
                 cursorSmoothCaretAnimation: 'on',
             });
             
+            // 程序性 setContent 会触发 onDidChangeModelContent，
+            // 用标志跳过紧随其后的第一次事件，避免"打开文件即变脏"。
+            var suppressNextChange = false;
+            
             window.monacoBridge = {
-                setContent: function(html) { editor.setValue(html); },
+                setContent: function(html) {
+                    // 清掉 pending 的防抖：否则它会在 setValue 后带着新内容误发
+                    // contentChanged，把旧标签的编辑串到当前标签上
+                    clearTimeout(debounceTimer);
+                    suppressNextChange = true;
+                    editor.setValue(html);
+                },
                 setTheme: function(theme) { monaco.editor.setTheme(theme || 'vs-dark'); },
                 getContent: function() { return editor.getValue(); },
                 insertText: function(text) {
@@ -174,14 +320,41 @@ public class WebViewManager : IDisposable
             
             var debounceTimer;
             editor.onDidChangeModelContent(function () {
+                if (suppressNextChange) {
+                    suppressNextChange = false;
+                    return;
+                }
                 clearTimeout(debounceTimer);
+                // 800ms 防抖：减少预览 NavigateToString 重载频率（太短会闪烁/卡顿）
                 debounceTimer = setTimeout(function () {
                     chrome.webview.postMessage({
                         type: 'contentChanged',
                         data: editor.getValue()
                     });
-                }, 300);
+                }, 800);
             });
+            
+            // WebView2 子窗口会吞掉键盘事件，WPF 全局快捷键在编辑时失效。
+            // 在 Monaco 内注册 Ctrl+S，转发到 C# 触发保存。
+            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function () {
+                chrome.webview.postMessage({ type: 'saveRequested' });
+            });
+            
+            // 其余全局快捷键经 capture 阶段的 keydown 转发（Ctrl+S 走上面专用通道）
+            document.addEventListener('keydown', function (e) {
+                var parts = [];
+                if (e.ctrlKey) parts.push('ctrl');
+                if (e.shiftKey) parts.push('shift');
+                parts.push(e.key.toLowerCase());
+                var combo = parts.join('+');
+                var forward = ['f5', 'ctrl+o', 'ctrl+n', 'ctrl+shift+p', 'ctrl+shift+l',
+                               'ctrl+shift+c', 'ctrl+shift+h', 'ctrl+w', 'ctrl+`'];
+                if (forward.indexOf(combo) >= 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    chrome.webview.postMessage({ type: 'accelerator', data: combo });
+                }
+            }, true);
             
             chrome.webview.postMessage({ type: 'editorReady' });
         });
@@ -196,10 +369,40 @@ public class WebViewManager : IDisposable
         return "`" + s.Replace("\\", "\\\\").Replace("`", "\\`").Replace("$", "\\$") + "`";
     }
 
+    /// <summary>
+    /// 清理已退出进程遗留的预览临时目录（目录名带 pid，进程不在即清）。
+    /// </summary>
+    private void CleanupStalePreviewDirs()
+    {
+        try
+        {
+            foreach (var dir in Directory.GetDirectories(Path.GetTempPath(), "WebForgePreview_*"))
+            {
+                if (dir == _previewDir) continue;
+                var suffix = Path.GetFileName(dir)["WebForgePreview_".Length..];
+                if (!int.TryParse(suffix, out var pid)) continue;
+                try
+                {
+                    System.Diagnostics.Process.GetProcessById(pid); // 还活着就跳过
+                }
+                catch (ArgumentException)
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
     public void Dispose()
     {
         _editorWebView?.Dispose();
         _previewWebView?.Dispose();
+        // 顺手清掉自己的预览临时目录，避免在 %TEMP% 里堆积
+        if (_previewDir != null)
+        {
+            try { Directory.Delete(_previewDir, true); } catch { }
+        }
     }
 }
 

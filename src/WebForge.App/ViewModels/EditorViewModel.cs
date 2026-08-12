@@ -60,13 +60,6 @@ public class EditorViewModel : ViewModelBaseWithCommands
         set => SetProperty(ref _currentMeta, value);
     }
 
-    private string _layoutMode = "split";
-    public string LayoutMode
-    {
-        get => _layoutMode;
-        set => SetProperty(ref _layoutMode, value);
-    }
-
     private string _statusText = "";
     public string StatusText
     {
@@ -89,6 +82,7 @@ public class EditorViewModel : ViewModelBaseWithCommands
 
     public event Action<string>? OnContentChanged;
     public event Action? OnActiveTabChanged;
+    public event Action? OnTabsReloaded;
 
     // ═══ 标签页操作 ═══
 
@@ -157,11 +151,13 @@ public class EditorViewModel : ViewModelBaseWithCommands
     {
         _currentEditorContent = newContent;
         HtmlContent = newContent;
-        if (ActiveTab != null)
-        {
-            ActiveTab.Content = newContent;
-            ActiveTab.IsDirty = true;
-        }
+        if (ActiveTab == null) return;
+
+        // 程序性 setContent 后的回声内容与标签内容相同，不视为用户编辑
+        if (ActiveTab.Content == newContent) return;
+
+        ActiveTab.Content = newContent;
+        ActiveTab.IsDirty = true;
         IsDirty = true;
     }
 
@@ -181,26 +177,115 @@ public class EditorViewModel : ViewModelBaseWithCommands
         StatusText = "";
     }
 
-    public void ToggleLayout()
+    /// <summary>
+    /// 文件/文件夹被移动后，同步更新已打开标签页的路径，
+    /// 防止保存时写回旧路径"复活"文件。
+    /// </summary>
+    public void OnFileMoved(string oldPath, string newPath)
     {
-        LayoutMode = LayoutMode switch
+        var oldPrefix = oldPath.TrimEnd('/') + "/";
+        foreach (var tab in _openTabs.ToList())
         {
-            "split" => "source",
-            "source" => "preview",
-            "preview" => "split",
-            _ => "split",
-        };
+            if (tab.FilePath == oldPath)
+                tab.FilePath = newPath;
+            else if (tab.FilePath.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
+                tab.FilePath = newPath + "/" + tab.FilePath[oldPrefix.Length..];
+        }
+        if (ActiveTab != null && _openTabs.Contains(ActiveTab))
+            CurrentPath = ActiveTab.FilePath;
+    }
+
+    /// <summary>
+    /// 关闭指定路径（文件或目录）下的所有标签页，不弹确认框（文件已删除，内容无法保存）。
+    /// </summary>
+    public void CloseTabsUnderPath(string relativePath)
+    {
+        var prefix = relativePath.TrimEnd('/') + "/";
+        var affected = _openTabs
+            .Where(t => t.FilePath == relativePath || t.FilePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        foreach (var tab in affected)
+        {
+            var idx = _openTabs.IndexOf(tab);
+            _openTabs.Remove(tab);
+            if (_openTabs.Count > 0)
+                ActiveTab = _openTabs[Math.Min(idx, _openTabs.Count - 1)];
+        }
+        if (_openTabs.Count == 0)
+            Clear();
+        OnActiveTabChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Pull 后从磁盘重新加载已打开的标签页（跳过有未保存修改的）。
+    /// </summary>
+    public void ReloadFromDisk(WebForge.Core.Services.VaultService vault)
+    {
+        var reloadedAny = false;
+        foreach (var tab in _openTabs.ToList())
+        {
+            if (tab.IsDirty) continue; // 不覆盖未保存修改
+            if (!vault.FileExists(tab.FilePath)) continue;
+
+            var diskHtml = vault.ReadHtml(tab.FilePath);
+            var diskMeta = vault.ReadMeta(tab.FilePath);
+            tab.Content = diskHtml;
+            tab.Meta = diskMeta;
+            tab.Title = diskMeta?.Title ?? Path.GetFileNameWithoutExtension(tab.FilePath);
+            reloadedAny = true;
+        }
+
+        if (reloadedAny)
+        {
+            var active = ActiveTab;
+            if (active != null)
+            {
+                HtmlContent = active.Content; // 刷新预览
+                StatusText = $"🔃 已重新加载远端更新: {active.Title}";
+            }
+            OnTabsReloaded?.Invoke();
+        }
     }
 }
 
 /// <summary>
 /// 一个编辑器标签页。
 /// </summary>
-public class EditorTab
+public class EditorTab : ViewModelBase
 {
-    public string FilePath { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string Content { get; set; } = "";
-    public HtmlDocumentMeta? Meta { get; set; }
-    public bool IsDirty { get; set; }
+    private string _filePath = "";
+    public string FilePath
+    {
+        get => _filePath;
+        set => SetProperty(ref _filePath, value);
+    }
+
+    private string _title = "";
+    public string Title
+    {
+        get => _title;
+        set => SetProperty(ref _title, value);
+    }
+
+    private string _content = "";
+    public string Content
+    {
+        get => _content;
+        set => SetProperty(ref _content, value);
+    }
+
+    private HtmlDocumentMeta? _meta;
+    public HtmlDocumentMeta? Meta
+    {
+        get => _meta;
+        set => SetProperty(ref _meta, value);
+    }
+
+    private bool _isDirty;
+    public bool IsDirty
+    {
+        get => _isDirty;
+        set => SetProperty(ref _isDirty, value);
+    }
 }

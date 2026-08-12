@@ -34,8 +34,9 @@
   </ItemGroup>
 
   <!-- Monaco Editor static files (bundle in single-file publish) -->
+  <!-- CopyToOutputDirectory：让 dotnet run 开发调试时编辑器也能初始化 -->
   <ItemGroup>
-    <Content Include="Resources\monaco-editor\**" CopyToPublishDirectory="PreserveNewest" LinkBase="Resources\monaco-editor\" />
+    <Content Include="Resources\monaco-editor\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="Resources\monaco-editor\" />
   </ItemGroup>
 
   <!-- 编译前检查：Monaco Editor 是否存在 -->

@@ -80,31 +80,31 @@ public class SidebarViewModel : ViewModelBaseWithCommands
         set
         {
             if (SetProperty(ref _selectedTag, value))
+            {
+                // 直接重建树（此前 TagFilterChanged 无人订阅，筛选从未生效）
+                FilterFiles();
                 TagFilterChanged?.Invoke(value);
+            }
         }
     }
 
     public event Action<string>? FileSelected;
     public event Action<string?>? TagFilterChanged;
     public event Action? FileTreeUpdated;
+    public event Action? FileTreeUpdating;
     public event Action<string>? OnSearchTextChanged;
 
     private List<VaultFileInfo> _allFiles = [];
     private string? _vaultPath;
     private VaultService? _vaultService;
 
-    public RelayCommand? NewFolderCommand { get; }
-    public RelayCommand? NewFileInFolderCommand { get; }
-
     public SidebarViewModel()
     {
-        ClearSearchCommand = CreateCommand(() => SearchText = "");
     }
-
-    public RelayCommand ClearSearchCommand { get; }
 
     public void LoadFiles(List<VaultFileInfo> files, string? vaultPath = null, VaultService? vaultService = null)
     {
+        FileTreeUpdating?.Invoke(); // View 层在此保存展开/选中状态
         _allFiles = files;
         _vaultPath = vaultPath;
         _vaultService = vaultService;
@@ -114,18 +114,26 @@ public class SidebarViewModel : ViewModelBaseWithCommands
     }
 
     /// <summary>
-    /// 执行内容搜索（带片段和高亮）。
+    /// 执行内容搜索（带片段），在后台线程跑全文扫描，避免输入时卡 UI。
+    /// 带序号令牌：只采纳最后一次查询的结果，防止乱序覆盖。
     /// </summary>
-    public void SearchContent(string query)
+    public async Task SearchContentAsync(string query)
     {
+        var seq = ++_searchSeq;
         if (_vaultService == null || string.IsNullOrWhiteSpace(query))
         {
             SearchResults = new ObservableCollection<SearchResult>();
             return;
         }
-        var results = _vaultService.SearchContent(query, _searchFolderScope, maxResults: 15);
+
+        var scope = _searchFolderScope;
+        var vault = _vaultService;
+        var results = await Task.Run(() => vault.SearchContent(query, scope, maxResults: 15));
+        if (seq != _searchSeq) return; // 期间又发起了新查询，丢弃过期结果
         SearchResults = new ObservableCollection<SearchResult>(results);
     }
+
+    private int _searchSeq;
 
     /// <summary>
     /// 设置搜索范围到指定文件夹。

@@ -46,3 +46,15 @@ htmls/
 
 # WebView2 用户数据（运行时生成）
 *.WebView2/
+
+# ═══════════════════════════════
+# 本地开发环境（不入库）
+# ═══════════════════════════════
+node_modules/
+desktop-runtime-*.exe
+dotnet-sdk-*.exe
+pub_test/
+publish_out/
+feishu-bot/
+temp_old_aurora.xaml
+webforge.log

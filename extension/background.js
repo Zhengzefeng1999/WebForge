@@ -55,16 +55,19 @@ async function handleSavePage(data) {
 }
 
 async function checkDesktopStatus(port = 18522) {
-    try {
-        const response = await fetch(`http://localhost:${port}/api/ping`, {
-            method: 'GET',
-            signal: AbortSignal.timeout(2000),
-        });
-        if (response.ok) {
-            const data = await response.json();
-            return { connected: true, port: data.port || port };
-        }
-    } catch { /* 桌面应用未运行 */ }
+    // 桌面端端口被占用时会自动递增，探测一段范围
+    for (let p = port; p < port + 11; p++) {
+        try {
+            const response = await fetch(`http://localhost:${p}/api/ping`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(1500),
+            });
+            if (response.ok) {
+                const data = await response.json();
+                return { connected: true, port: data.port || p };
+            }
+        } catch { /* 继续尝试下一个端口 */ }
+    }
     return { connected: false };
 }
 

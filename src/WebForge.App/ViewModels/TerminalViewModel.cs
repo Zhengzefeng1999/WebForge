@@ -94,11 +94,12 @@ public class TerminalViewModel : ViewModelBase
             };
 
             _process = new Process { StartInfo = si, EnableRaisingEvents = true };
+            var proc = _process;
             _process.OutputDataReceived += OnLine;
             _process.ErrorDataReceived += OnLine;
             _process.Exited += (_, _) =>
                 _dispatcher.Invoke(() =>
-                    AppendLine($"[进程已退出，代码: {_process.ExitCode}]",
+                    AppendLine($"[进程已退出，代码: {proc.ExitCode}]",
                         new SolidColorBrush(Color.FromRgb(0xf7, 0x76, 0x8e))));
 
             _process.Start();

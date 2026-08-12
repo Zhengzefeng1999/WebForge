@@ -33,8 +33,11 @@ public partial class MainWindow : Window
 
         _viewModel.Sidebar.FileSelected += OnFileSelected;
         _viewModel.Sidebar.FileTreeUpdated += () => Dispatcher.Invoke(UpdateFileTreeVisibility);
+        _viewModel.Sidebar.FileTreeUpdating += () => Dispatcher.Invoke(SaveTreeState);
         _viewModel.Sidebar.OnSearchTextChanged += OnSearchTextChanged;
+        _searchDebounce.Tick += SearchDebounce_Tick;
         _viewModel.Editor.OnContentChanged += OnPreviewContentChanged;
+        _viewModel.Editor.OnTabsReloaded += () => Dispatcher.Invoke(OnTabsReloaded);
         _viewModel.Terminal.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(TerminalViewModel.IsVisible))
@@ -51,16 +54,82 @@ public partial class MainWindow : Window
         _viewModel.OnCommitRequested += ShowCommitDialog;
         _viewModel.OnShowLogRequested += ShowGitHistoryDialog;
         _viewModel.OnConflictsDetected += ShowConflictDialog;
+        _viewModel.OnRenameRequested += () => Dispatcher.Invoke(RenameSelectedNode);
+        _viewModel.OnCloseActiveTabRequested += () => Dispatcher.Invoke(CloseActiveTab);
+
+        // 保存时从 Monaco 实时取内容（避免防抖延迟丢字）
+        _viewModel.EditorContentProvider = async () =>
+            _webViewManager == null ? null : await _webViewManager.GetEditorContent();
 
         Loaded += OnLoaded;
         Closing += OnClosing;
+
+        RestoreWindowSettings();
+    }
+
+    // ═══════ 窗口/布局设置的记忆与恢复 ═══════
+
+    private void RestoreWindowSettings()
+    {
+        var s = App.LoadSettings();
+        if (s.WindowWidth >= MinWidth && s.WindowHeight >= MinHeight)
+        {
+            Width = s.WindowWidth;
+            Height = s.WindowHeight;
+        }
+        if (s.WindowLeft.HasValue && s.WindowTop.HasValue)
+        {
+            var l = s.WindowLeft.Value;
+            var t = s.WindowTop.Value;
+            // 校验仍在可视屏幕范围内（防止拔掉副屏后窗口恢复到看不到的位置）
+            if (l + 100 > SystemParameters.VirtualScreenLeft &&
+                l < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 100 &&
+                t >= SystemParameters.VirtualScreenTop &&
+                t < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 60)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = l;
+                Top = t;
+            }
+        }
+        if (s.SidebarWidth >= 150)
+            SidebarCol.Width = new GridLength(s.SidebarWidth);
+        _restoreMaximized = s.WindowMaximized;
+    }
+
+    private bool _restoreMaximized;
+
+    private void SaveWindowSettings()
+    {
+        var s = App.LoadSettings();
+        if (_viewModel.Vault != null)
+            s.LastVaultPath = _viewModel.Vault.VaultPath;
+        s.ViewMode = _viewMode;
+        s.WindowMaximized = WindowState == WindowState.Maximized;
+        var bounds = WindowState == WindowState.Normal
+            ? new Rect(Left, Top, Width, Height)
+            : RestoreBounds;
+        if (bounds.Width >= MinWidth && bounds.Height >= MinHeight)
+        {
+            s.WindowWidth = bounds.Width;
+            s.WindowHeight = bounds.Height;
+            s.WindowLeft = bounds.Left;
+            s.WindowTop = bounds.Top;
+        }
+        if (SidebarCol.ActualWidth >= 150)
+            s.SidebarWidth = SidebarCol.ActualWidth;
+        App.SaveSettings(s);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _viewModel.StatusText = "⏳ 正在加载编辑器...";
         UpdateFileTreeVisibility();
-        ApplyViewMode("preview");
+        // 恢复上次的视图模式（非法值回退 preview）
+        var savedMode = App.LoadSettings().ViewMode;
+        ApplyViewMode(savedMode is "source" or "split" ? savedMode : "preview");
+        if (_restoreMaximized)
+            WindowState = WindowState.Maximized;
 
         _ = InitializeAsync();
     }
@@ -88,14 +157,48 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _viewModel.StatusText = $"❌ 加载失败: {ex.Message}";
+            try
+            {
+                System.IO.File.AppendAllText(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WebForge", "preview_init.log"),
+                    $"{DateTime.Now:O} InitializeAsync failed: {ex}\n");
+            }
+            catch { }
         }
     }
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        // 保存当前 Vault 路径
-        if (_viewModel.Vault != null)
-            SaveLastVaultPath(_viewModel.Vault.VaultPath);
+        if (!_forceClose)
+        {
+            var dirtyTabs = _viewModel.Editor.OpenTabs.Where(t => t.IsDirty).ToList();
+            if (dirtyTabs.Count > 0)
+            {
+                var r = MessageBox.Show(
+                    $"有 {dirtyTabs.Count} 个文件尚未保存：\n  • " +
+                    string.Join("\n  • ", dirtyTabs.Select(t => t.Title)) +
+                    "\n\n「是」保存后退出，「否」放弃修改直接退出",
+                    "WebForge — 未保存的修改",
+                    MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+
+                if (r == MessageBoxResult.Cancel)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                if (r == MessageBoxResult.Yes)
+                {
+                    // 异步保存完再真正关闭（保存需等待 Monaco 取回内容，不能在 Closing 里同步阻塞）
+                    e.Cancel = true;
+                    _ = SaveAllDirtyAndCloseAsync(dirtyTabs);
+                    return;
+                }
+                // No → 放弃修改，直接走下面清理逻辑退出
+            }
+        }
+
+        // 持久化窗口位置/视图模式/侧栏宽度/上次 Vault
+        SaveWindowSettings();
 
         _webViewManager?.Dispose();
         _apiServer?.Dispose();
@@ -103,18 +206,49 @@ public partial class MainWindow : Window
         _viewModel.Terminal.Kill();
     }
 
+    private bool _forceClose;
+
+    /// <summary>
+    /// 退出前保存所有脏标签页，完成后强制关闭窗口。
+    /// 活动标签页的内容从 Monaco 实时取回（防抖可能还压着最后几百毫秒的输入）。
+    /// </summary>
+    private async Task SaveAllDirtyAndCloseAsync(List<EditorTab> dirtyTabs)
+    {
+        try
+        {
+            var vault = _viewModel.Vault;
+            if (vault != null)
+            {
+                foreach (var tab in dirtyTabs)
+                {
+                    var content = tab.Content;
+                    if (ReferenceEquals(tab, _viewModel.Editor.ActiveTab) && _webViewManager != null)
+                    {
+                        var fresh = await _webViewManager.GetEditorContent();
+                        if (fresh != null) content = fresh;
+                    }
+                    vault.SaveHtml(tab.FilePath, content, tab.Meta);
+                    tab.IsDirty = false;
+                }
+                _viewModel.Git?.MarkDirty();
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"退出前保存失败: {ex.Message}", "WebForge",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return; // 保存失败不强制关，留给用户处理
+        }
+
+        _forceClose = true;
+        Close();
+    }
+
     // ═══════ 持久化：记住上次 Vault ═══════
 
     private static string? LoadLastVaultPath()
     {
         return App.LoadSettings().LastVaultPath;
-    }
-
-    private static void SaveLastVaultPath(string path)
-    {
-        var settings = App.LoadSettings();
-        settings.LastVaultPath = path;
-        App.SaveSettings(settings);
     }
 
     // ═══════ 标题栏 ═══════
@@ -195,17 +329,33 @@ public partial class MainWindow : Window
 
     // ═══════ 搜索 ═══════
 
+    // 全文搜索防抖：连续击键只触发一次后台搜索，避免每键全盘扫描卡 UI
+    private readonly System.Windows.Threading.DispatcherTimer _searchDebounce = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(300),
+    };
+
     private void OnSearchTextChanged(string query)
     {
-        _viewModel.Sidebar.SearchContent(query);
+        _searchDebounce.Stop();
+        _searchDebounce.Tag = query;
+        _searchDebounce.Start();
+    }
+
+    private async void SearchDebounce_Tick(object? sender, EventArgs e)
+    {
+        _searchDebounce.Stop();
+        var query = _searchDebounce.Tag as string ?? "";
+        await _viewModel.Sidebar.SearchContentAsync(query);
         var hasResults = _viewModel.Sidebar.SearchResults.Count > 0;
         SearchPopup.IsOpen = !string.IsNullOrWhiteSpace(query) && hasResults;
     }
 
-    private void SearchResult_DoubleClick(object sender, MouseButtonEventArgs e)
+    private async void SearchResult_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox lb && lb.SelectedItem is SearchResult result)
         {
+            await FlushEditorToActiveTabAsync();
             _viewModel.OpenFile(result.FileInfo.RelativePath);
             if (_webViewManager != null)
                 _ = _webViewManager.SetEditorContent(_viewModel.Editor.HtmlContent);
@@ -264,8 +414,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var folderName = Microsoft.VisualBasic.Interaction.InputBox(
-            "输入新文件夹名称：", "新建文件夹", "新文件夹");
+        var folderName = PromptWindow.Show(this, "新建文件夹", "输入新文件夹名称：", "新文件夹");
 
         if (string.IsNullOrWhiteSpace(folderName)) return;
 
@@ -300,8 +449,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var fileName = Microsoft.VisualBasic.Interaction.InputBox(
-            "输入 HTML 文件名（无需 .html 后缀）：", "新建 HTML 文件", "新页面");
+        var fileName = PromptWindow.Show(this, "新建 HTML 文件", "输入 HTML 文件名（无需 .html 后缀）：", "新页面");
 
         if (string.IsNullOrWhiteSpace(fileName)) return;
         if (!fileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
@@ -325,6 +473,71 @@ public partial class MainWindow : Window
         UpdateFileTreeVisibility();
         _viewModel.Git?.MarkDirty();
         _viewModel.StatusText = $"📄 已创建: {relativePath}";
+    }
+
+    private void MenuRename_Click(object sender, RoutedEventArgs e) => RenameSelectedNode();
+
+    /// <summary>
+    /// 重命名文件树中选中的文件/文件夹（F2 或右键菜单）。
+    /// 文件会保留 .html 后缀；重命名后同步已打开标签页的路径。
+    /// </summary>
+    private void RenameSelectedNode()
+    {
+        if (_viewModel.Vault == null) return;
+        // 焦点在输入框（如搜索框）里时不响应 F2，避免打字时误触
+        if (Keyboard.FocusedElement is TextBox or PasswordBox) return;
+        var selected = _viewModel.Sidebar.SelectedNode;
+        if (selected == null)
+        {
+            _viewModel.StatusText = "请先在文件树中选中要重命名的文件或文件夹";
+            return;
+        }
+
+        // 显示名可能是元数据 Title，重命名要针对真实文件名
+        var oldFileName = Path.GetFileName(selected.RelativePath);
+        var input = PromptWindow.Show(this, "重命名", "输入新名称：", oldFileName);
+        if (string.IsNullOrWhiteSpace(input)) return;
+
+        var newName = input.Trim();
+        if (newName == oldFileName) return;
+        if (newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            _viewModel.StatusText = "❌ 名称包含非法字符";
+            return;
+        }
+        if (!selected.IsDirectory && !newName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            newName += ".html";
+
+        var parent = Path.GetDirectoryName(selected.RelativePath)?.Replace('\\', '/');
+        var newRelativePath = string.IsNullOrEmpty(parent) ? newName : parent + "/" + newName;
+
+        try
+        {
+            var oldFull = _viewModel.Vault.GetFullPath(selected.RelativePath);
+            var newFull = _viewModel.Vault.GetFullPath(newRelativePath);
+            if (File.Exists(newFull) || Directory.Exists(newFull))
+            {
+                _viewModel.StatusText = $"❌ 已存在同名项: {newName}";
+                return;
+            }
+
+            if (selected.IsDirectory)
+                Directory.Move(oldFull, newFull);
+            else
+                File.Move(oldFull, newFull);
+
+            _viewModel.Editor.OnFileMoved(selected.RelativePath, newRelativePath);
+            var expanded = GetExpandedPaths();
+            _viewModel.RefreshFileTree();
+            RestoreExpandedPaths(expanded);
+            UpdateFileTreeVisibility();
+            _viewModel.Git?.MarkDirty();
+            _viewModel.StatusText = $"✏️ 已重命名为: {newName}";
+        }
+        catch (Exception ex)
+        {
+            _viewModel.StatusText = $"❌ 重命名失败: {ex.Message}";
+        }
     }
 
     private void DeleteSelected()
@@ -361,7 +574,8 @@ public partial class MainWindow : Window
                 File.Delete(fullPath);
             }
 
-            _viewModel.Editor.Clear();
+            // 只关闭被删路径下的标签页，而不是清空全部标签（Editor.Clear 会误伤无关标签）
+            _viewModel.Editor.CloseTabsUnderPath(selected.RelativePath);
             var expanded3 = GetExpandedPaths();
             _viewModel.RefreshFileTree();
             RestoreExpandedPaths(expanded3);
@@ -481,6 +695,9 @@ public partial class MainWindow : Window
                     _viewModel.Vault.MoveFile(draggedNode.RelativePath, newRelativePath);
                 }
 
+                // 同步已打开标签页的路径，否则保存会写回旧路径"复活"文件
+                _viewModel.Editor.OnFileMoved(draggedNode.RelativePath, newRelativePath);
+
                 var destLabel = string.IsNullOrEmpty(targetDir) ? "Vault 根目录" : targetNode!.Name;
                 
                 // 保存展开状态再刷新
@@ -580,10 +797,28 @@ public partial class MainWindow : Window
 
     // ═══════ 标签页操作 ═══════
 
-    private void Tab_Click(object sender, MouseButtonEventArgs e)
+    /// <summary>
+    /// 切换/打开标签前，把 Monaco 中可能还在 800ms 防抖里的最新内容写回当前标签，
+    /// 避免"打完字立刻切标签"丢掉最后的输入。
+    /// </summary>
+    private async Task FlushEditorToActiveTabAsync()
+    {
+        var tab = _viewModel.Editor.ActiveTab;
+        if (tab == null || _webViewManager == null) return;
+        var content = await _webViewManager.GetEditorContent();
+        if (content != null && content != tab.Content)
+        {
+            tab.Content = content;
+            tab.IsDirty = true;
+        }
+    }
+
+    private async void Tab_Click(object sender, MouseButtonEventArgs e)
     {
         if (sender is Border b && b.Tag is EditorTab tab)
         {
+            if (tab == _viewModel.Editor.ActiveTab) return;
+            await FlushEditorToActiveTabAsync();
             _viewModel.Editor.ActiveTab = tab;
             if (_webViewManager != null)
                 _ = _webViewManager.SetEditorContent(tab.Content);
@@ -594,14 +829,35 @@ public partial class MainWindow : Window
     {
         if (sender is Button btn && btn.Tag is EditorTab tab)
         {
-            _viewModel.Editor.CloseTab(tab);
-            var active = _viewModel.Editor.ActiveTab;
-            if (active != null && _webViewManager != null)
-                _ = _webViewManager.SetEditorContent(active.Content);
-            if (_viewModel.Editor.OpenTabs.Count == 0)
-                _viewModel.Editor.StatusText = "";
+            CloseTab(tab);
             e.Handled = true;
         }
+    }
+
+    /// <summary>中键点击标签 → 直接关闭。</summary>
+    private void Tab_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Middle && sender is Border b && b.Tag is EditorTab tab)
+        {
+            CloseTab(tab);
+            e.Handled = true;
+        }
+    }
+
+    private void CloseActiveTab()
+    {
+        var tab = _viewModel.Editor.ActiveTab;
+        if (tab != null) CloseTab(tab);
+    }
+
+    private void CloseTab(EditorTab tab)
+    {
+        if (!_viewModel.Editor.CloseTab(tab)) return; // 脏标签用户取消关闭
+        var active = _viewModel.Editor.ActiveTab;
+        if (active != null && _webViewManager != null)
+            _ = _webViewManager.SetEditorContent(active.Content);
+        if (_viewModel.Editor.OpenTabs.Count == 0)
+            _viewModel.Editor.StatusText = "";
     }
 
     // ═══════ 主题切换 ═══════
@@ -610,6 +866,9 @@ public partial class MainWindow : Window
     {
         var next = (App.CurrentThemeIndex + 1) % App.Themes.Length;
         App.SwitchTheme(next);
+        // Monaco 主题跟随 App 主题（浅色主题用 vs，深色用 vs-dark）
+        if (_webViewManager != null)
+            _ = _webViewManager.SetEditorTheme(App.Themes[next].MonacoTheme);
         _viewModel.StatusText = $"🎨 已切换主题：{App.Themes[next].Icon} {App.Themes[next].Name}";
     }
 
@@ -623,9 +882,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var url = Microsoft.VisualBasic.Interaction.InputBox(
-            "输入要抓取的网页 URL：\n（会将 CSS 和图片内联为单个 HTML 文件）",
-            "网页抓取", "https://");
+        var url = PromptWindow.Show(this, "网页抓取", "输入要抓取的网页 URL：\n（会将 CSS 和图片内联为单个 HTML 文件）", "https://");
 
         if (string.IsNullOrWhiteSpace(url) || url == "https://") return;
 
@@ -703,14 +960,32 @@ public partial class MainWindow : Window
                 _viewModel.Editor.StatusText = "◧ 分屏";
                 break;
         }
+
+        // 从纯源码切回含预览的模式时，补一次刷新（源码模式下预览更新是被跳过的）
+        if (mode != "source" && _webViewManager != null && !string.IsNullOrEmpty(_viewModel.Editor.HtmlContent))
+            _webViewManager.UpdatePreview(_viewModel.Editor.HtmlContent);
     }
 
     // ═══════ 文件树 ═══════
 
-    private void FileTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    private void OnTabsReloaded()
     {
-        if (e.NewValue is VaultTreeNode node && !node.IsDirectory)
-            _viewModel.Sidebar.SelectedNode = node;
+        // Pull 后标签内容已从磁盘重载，把活动标签推回编辑器
+        var active = _viewModel.Editor.ActiveTab;
+        if (active != null && _webViewManager != null)
+            _ = _webViewManager.SetEditorContent(active.Content);
+    }
+
+    // ═══════ 文件树 ═══════
+
+    // 刷新前保存的展开/选中状态（保存文件后整树重建时恢复）
+    private HashSet<string> _savedExpandedPaths = [];
+    private string? _savedSelectedPath;
+
+    private void SaveTreeState()
+    {
+        _savedExpandedPaths = GetExpandedPaths();
+        _savedSelectedPath = _viewModel.Sidebar.SelectedNode?.RelativePath;
     }
 
     private void UpdateFileTreeVisibility()
@@ -720,6 +995,14 @@ public partial class MainWindow : Window
         EmptyState.Visibility = (!hasVault || !hasFiles) ? Visibility.Visible : Visibility.Collapsed;
         FileTreeScroller.Visibility = (hasVault && hasFiles) ? Visibility.Visible : Visibility.Collapsed;
         FileTree.Visibility = (hasVault && hasFiles) ? Visibility.Visible : Visibility.Collapsed;
+
+        // 恢复展开/选中状态（整树重建后）
+        if (_savedExpandedPaths.Count > 0)
+            RestoreExpandedPaths(_savedExpandedPaths);
+        if (!string.IsNullOrEmpty(_savedSelectedPath))
+            SelectNodeByPath(_savedSelectedPath);
+        _savedExpandedPaths = [];
+        _savedSelectedPath = null;
 
         // 更新空状态文字
         if (hasVault && !hasFiles)
@@ -732,6 +1015,66 @@ public partial class MainWindow : Window
                 (hint.Children[1] as TextBlock)!.Text = "Vault 还是空的";
                 (hint.Children[2] as TextBlock)!.Text = "把 HTML 文件拖到此处，或点击「新建」";
             }
+        }
+    }
+
+    /// <summary>
+    /// 按相对路径选中树节点（递归展开沿途目录）。
+    /// </summary>
+    private void SelectNodeByPath(string relativePath)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            foreach (var item in FileTree.Items)
+            {
+                if (item is VaultTreeNode node &&
+                    TrySelectNode(FileTree.ItemContainerGenerator.ContainerFromItem(item) as TreeViewItem, node, relativePath))
+                    return;
+            }
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private bool TrySelectNode(TreeViewItem? tvi, VaultTreeNode node, string path)
+    {
+        if (tvi == null) return false;
+        if (node.RelativePath == path)
+        {
+            tvi.IsSelected = true;
+            return true;
+        }
+        if (!node.IsDirectory) return false;
+
+        if (!tvi.IsExpanded) tvi.IsExpanded = true;
+        tvi.UpdateLayout();
+        for (int i = 0; i < node.Children.Count; i++)
+        {
+            var childTvi = tvi.ItemContainerGenerator.ContainerFromIndex(i) as TreeViewItem;
+            if (childTvi != null && TrySelectNode(childTvi, node.Children[i], path))
+                return true;
+        }
+        return false;
+    }
+
+    private void FileTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is VaultTreeNode node && !node.IsDirectory)
+            _viewModel.Sidebar.SelectedNode = node;
+    }
+
+    /// <summary>
+    /// 再次点击已选中的标签 → 取消筛选（WPF ListBox 默认不支持点击取消选中）。
+    /// </summary>
+    private void TagsListBox_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not ListBox lb || lb.SelectedItem == null) return;
+        var lbi = lb.ItemContainerGenerator.ContainerFromItem(lb.SelectedItem) as ListBoxItem;
+        if (lbi == null) return;
+
+        var pos = e.GetPosition(lbi);
+        if (pos.X >= 0 && pos.X <= lbi.ActualWidth && pos.Y >= 0 && pos.Y <= lbi.ActualHeight)
+        {
+            lb.SelectedItem = null; // 触发 SelectedTag = null → 清除标签过滤
+            e.Handled = true;
         }
     }
 
@@ -779,6 +1122,8 @@ public partial class MainWindow : Window
             }
             else
             {
+                // 回显命令，否则管道模式下 cmd 不回显，终端输出没有上下文
+                AppendTerminalLine($"{GetPrompt()} {cmd}");
                 _viewModel.Terminal.RunCommand(cmd);
             }
             e.Handled = true;
@@ -826,16 +1171,20 @@ public partial class MainWindow : Window
         if (visible)
         {
             TerminalInput.Focus();
-            // 开始渲染终端输出
-            _ = RenderTerminalOutputAsync();
+            // 开始渲染终端输出（generation 令牌保证同时只有一个渲染循环，
+            // 快速开关终端时旧循环自动退出，避免输出重复追加）
+            var gen = ++_terminalRenderGen;
+            _ = RenderTerminalOutputAsync(gen);
         }
     }
 
-    private async Task RenderTerminalOutputAsync()
+    private int _terminalRenderGen;
+
+    private async Task RenderTerminalOutputAsync(int gen)
     {
         // 订阅输出变化，动态渲染到 RichTextBox
         var lastCount = 0;
-        while (_viewModel.Terminal.IsVisible)
+        while (_viewModel.Terminal.IsVisible && gen == _terminalRenderGen)
         {
             var segments = _viewModel.Terminal.Segments;
             if (segments.Count != lastCount)
@@ -976,11 +1325,45 @@ public partial class MainWindow : Window
         _webViewManager.OnEditorContentChanged += content =>
             Dispatcher.Invoke(() => _viewModel.Editor.OnEditorContentChanged(content));
 
+        // 编辑器内 Ctrl+S（WebView2 会吞掉 WPF 全局快捷键，需经 JS 转发）
+        _webViewManager.OnSaveRequested += () =>
+            Dispatcher.Invoke(() => _viewModel.SaveFileCommand.Execute(null));
+
         CreateEditorWebView();
         CreatePreviewWebView();
 
         await _webViewManager.InitializeEditorAsync(_editorWebView!, monacoPath);
         await _webViewManager.InitializePreviewAsync(_previewWebView!);
+
+        // WebView2 会吞掉全局快捷键：编辑器/预览页面内的按键经 JS postMessage
+        // 转发回来（与 Monaco 内 Ctrl+S 的转发同一条通道）
+        _webViewManager.OnAccelerator += combo =>
+            Dispatcher.Invoke(() => ExecuteAcceleratorCombo(combo));
+
+        // 编辑器初始主题跟随当前 App 主题
+        await _webViewManager.SetEditorTheme(App.Themes[App.CurrentThemeIndex].MonacoTheme);
+    }
+
+    /// <summary>
+    /// 执行从 WebView2 页面内转发回来的快捷键组合。
+    /// </summary>
+    private void ExecuteAcceleratorCombo(string combo)
+    {
+        System.Windows.Input.ICommand? cmd = combo switch
+        {
+            "f5" => _viewModel.RefreshCommand,
+            "ctrl+o" => _viewModel.OpenVaultCommand,
+            "ctrl+n" => _viewModel.NewFileCommand,
+            "ctrl+s" => _viewModel.SaveFileCommand, // 来自预览页（编辑器内 Ctrl+S 走 saveRequested 通道）
+            "ctrl+shift+p" => _viewModel.PushCommand,
+            "ctrl+shift+l" => _viewModel.PullCommand,
+            "ctrl+shift+c" => _viewModel.CommitCommand,
+            "ctrl+shift+h" => _viewModel.ShowLogCommand,
+            "ctrl+w" => _viewModel.CloseActiveTabCommand,
+            "ctrl+`" => _viewModel.ToggleTerminalCommand,
+            _ => null,
+        };
+        if (cmd != null && cmd.CanExecute(null)) cmd.Execute(null);
     }
 
     private void CreateEditorWebView()
@@ -1011,6 +1394,7 @@ public partial class MainWindow : Window
 
     private async void OnFileSelected(string relativePath)
     {
+        await FlushEditorToActiveTabAsync();
         _viewModel.OpenFile(relativePath);
         UpdateFileTreeVisibility();
         var tab = _viewModel.Editor.ActiveTab;
@@ -1020,6 +1404,8 @@ public partial class MainWindow : Window
 
     private void OnPreviewContentChanged(string html)
     {
+        // 预览面板隐藏时跳过刷新（整页写临时文件 + Navigate 很耗），切回时会补刷
+        if (_viewMode == "source") return;
         _webViewManager?.UpdatePreview(html);
     }
 

@@ -13,18 +13,18 @@ public partial class App : System.Windows.Application
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
     /// <summary>
-    /// 可用主题列表 (名称, 图标, 文件名)
+    /// 可用主题列表 (名称, 图标, 文件名, 对应的 Monaco 编辑器主题)
     /// </summary>
-    public static readonly (string Name, string Icon, string File)[] Themes =
+    public static readonly (string Name, string Icon, string File, string MonacoTheme)[] Themes =
     [
-        ("极光暗夜", "🌌", "AuroraDark.xaml"),
-        ("森林幽暗", "🌲", "ForestDark.xaml"),
-        ("深海暗蓝", "🌊", "OceanDark.xaml"),
-        ("暮光暖暗", "🌅", "SunsetDark.xaml"),
-        ("莫兰迪浅米", "🍂", "MorandiBeige.xaml"),
-        ("莫兰迪灰绿", "🌿", "MorandiSage.xaml"),
-        ("莫兰迪暗灰", "🪨", "MorandiCharcoal.xaml"),
-        ("莫兰迪灰蓝", "🪻", "MorandiSlate.xaml"),
+        ("极光暗夜", "🌌", "AuroraDark.xaml", "vs-dark"),
+        ("森林幽暗", "🌲", "ForestDark.xaml", "vs-dark"),
+        ("深海暗蓝", "🌊", "OceanDark.xaml", "vs-dark"),
+        ("暮光暖暗", "🌅", "SunsetDark.xaml", "vs-dark"),
+        ("莫兰迪浅米", "🍂", "MorandiBeige.xaml", "vs"),
+        ("莫兰迪灰绿", "🌿", "MorandiSage.xaml", "vs"),
+        ("莫兰迪暗灰", "🪨", "MorandiCharcoal.xaml", "vs-dark"),
+        ("莫兰迪灰蓝", "🪻", "MorandiSlate.xaml", "vs-dark"),
     ];
 
     public static int CurrentThemeIndex { get; private set; } = 0;
@@ -102,6 +102,9 @@ public partial class App : System.Windows.Application
             msg.AppendLine(root?.Message ?? "(null)");
             msg.AppendLine();
             msg.AppendLine("类型: " + (root?.GetType().FullName ?? "(null)"));
+            msg.AppendLine();
+            msg.AppendLine("堆栈:");
+            msg.AppendLine(root?.StackTrace ?? "(null)");
 
             try
             {
@@ -155,4 +158,11 @@ public class AppSettings
 {
     public string? LastVaultPath { get; set; }
     public int ThemeIndex { get; set; } = 0;
+    public string ViewMode { get; set; } = "preview";
+    public double WindowWidth { get; set; } = 1400;
+    public double WindowHeight { get; set; } = 900;
+    public double? WindowLeft { get; set; }
+    public double? WindowTop { get; set; }
+    public bool WindowMaximized { get; set; }
+    public double SidebarWidth { get; set; } = 250;
 }

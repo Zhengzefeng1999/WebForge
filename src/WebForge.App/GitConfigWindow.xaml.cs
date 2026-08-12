@@ -87,7 +87,15 @@ public partial class GitConfigWindow : Window
                     {
                         _mainVm.Vault.Config.GitHubRemoteUrl = url;
                         _mainVm.Vault.Config.GitHubBranch = branch;
+                        _mainVm.Vault.Config.AutoCommit = ChkAutoCommit.IsChecked == true;
+                        _mainVm.Vault.Config.AutoPullOnStartup = ChkAutoPull.IsChecked == true;
                         _mainVm.Vault.SaveConfig();
+
+                        // 立即应用自动提交设置（不再是无效果的死控件）
+                        if (ChkAutoCommit.IsChecked == true)
+                            _mainVm.Git.StartAutoCommit(_mainVm.Vault.Config.AutoCommitDelaySeconds);
+                        else
+                            _mainVm.Git.StopAutoCommit();
                     }
 
                     _mainVm.IsSyncConfigured = true;

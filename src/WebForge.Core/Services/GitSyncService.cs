@@ -381,15 +381,53 @@ public class GitSyncService : IDisposable
                 // 获取实际分支名（可能是 main 或 master）
                 var actualBranch = repo.Head.FriendlyName ?? Branch;
 
-                var pushOptions = new PushOptions
+                var credentials = new UsernamePasswordCredentials { Username = "token", Password = _cachedToken };
+                var fetchOptions = new FetchOptions
                 {
-                    CredentialsProvider = (_, _, _) =>
-                        new UsernamePasswordCredentials { Username = "token", Password = _cachedToken },
+                    CredentialsProvider = (_, _, _) => credentials,
                     CertificateCheck = (cert, valid, host) => true
                 };
 
-                // 推送当前分支，匹配远程分支名
-                var refSpec = $"+refs/heads/{actualBranch}:refs/heads/{Branch}";
+                // Step 1: 先 fetch 远端状态（首次推送时远端分支不存在会失败，忽略）
+                var fetchRefSpec = $"+refs/heads/{Branch}:refs/remotes/origin/{Branch}";
+                try
+                {
+                    repo.Network.Fetch(remote.Name, new[] { fetchRefSpec }, fetchOptions);
+                }
+                catch
+                {
+                    // 远端分支可能还不存在，继续推送流程
+                }
+
+                // Step 2: 检查本地是否落后于远端（落后时禁止 push，防止覆盖他人提交）
+                var remoteTrackingRef = repo.Refs[$"refs/remotes/origin/{Branch}"];
+                if (remoteTrackingRef?.TargetIdentifier != null)
+                {
+                    var remoteTip = repo.Lookup<Commit>(remoteTrackingRef.TargetIdentifier);
+                    var localTip = repo.Head.Tip;
+                    if (remoteTip != null && localTip != null)
+                    {
+                        var mergeBase = repo.ObjectDatabase.FindMergeBase(localTip, remoteTip);
+                        // 仅当远端 tip 是本地历史的一部分时允许推送（否则远端包含本地没有的提交）
+                        if (mergeBase == null || mergeBase.Sha != remoteTip.Sha)
+                        {
+                            return new SyncResult
+                            {
+                                Success = false,
+                                Message = $"本地分支落后于远端 {Branch}（或历史已分叉）。请先 Pull 合并后再 Push。"
+                            };
+                        }
+                    }
+                }
+
+                // Step 3: 正常推送（非强制，远端会拒绝非快进更新）
+                var pushOptions = new PushOptions
+                {
+                    CredentialsProvider = (_, _, _) => credentials,
+                    CertificateCheck = (cert, valid, host) => true
+                };
+
+                var refSpec = $"refs/heads/{actualBranch}:refs/heads/{Branch}";
                 repo.Network.Push(remote, refSpec, pushOptions);
 
                 return new SyncResult { Success = true, Message = "Push 成功" };

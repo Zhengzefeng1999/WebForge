@@ -55,6 +55,12 @@ public class MainViewModel : ViewModelBaseWithCommands
     public SyncViewModel Sync { get; } = new();
     public TerminalViewModel Terminal { get; } = new();
 
+    /// <summary>
+    /// 由 View 层注入：从 Monaco 实时取回编辑器内容（避免防抖延迟导致保存丢字）。
+    /// 返回 null 时回退到本地缓存内容。
+    /// </summary>
+    public Func<Task<string?>>? EditorContentProvider { get; set; }
+
     // 属性
     public VaultService? Vault => _vault;
     public GitSyncService? Git => _git;
@@ -80,23 +86,29 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand PullCommand { get; }
     public RelayCommand CommitCommand { get; }
     public RelayCommand ShowLogCommand { get; }
-    public RelayCommand ToggleLayoutCommand { get; }
     public RelayCommand RefreshCommand { get; }
     public RelayCommand ToggleTerminalCommand { get; }
+    public RelayCommand RenameNodeCommand { get; }
+    public RelayCommand CloseActiveTabCommand { get; }
+
+    // 事件：View 层处理（需要弹窗/操作 TreeView）
+    public event Action? OnRenameRequested;
+    public event Action? OnCloseActiveTabRequested;
 
     public MainViewModel()
     {
         OpenVaultCommand = CreateCommand(OpenVault);
         NewFileCommand = CreateCommand(NewFile);
-        SaveFileCommand = CreateCommand(SaveFile);
+        SaveFileCommand = CreateCommand(async () => await SaveFileAsync());
         DeleteFileCommand = CreateCommand(DeleteFile);
         PushCommand = CreateCommand(async () => await PushAsync(), () => _git?.IsConfigured ?? false);
         PullCommand = CreateCommand(async () => await PullAsync(), () => _git?.IsConfigured ?? false);
         CommitCommand = CreateCommand(CommitWithDialog, () => _git != null);
         ShowLogCommand = CreateCommand(ShowGitLog, () => _git != null);
-        ToggleLayoutCommand = CreateCommand(ToggleLayout);
         RefreshCommand = CreateCommand(RefreshFileTree);
         ToggleTerminalCommand = CreateCommand(ToggleTerminal);
+        RenameNodeCommand = CreateCommand(() => OnRenameRequested?.Invoke(), () => _vault != null);
+        CloseActiveTabCommand = CreateCommand(() => OnCloseActiveTabRequested?.Invoke(), () => Editor.ActiveTab != null);
     }
 
     // ═══════ Vault 操作 ═══════
@@ -158,7 +170,15 @@ public class MainViewModel : ViewModelBaseWithCommands
             SyncStatus = _git.IsConfigured ? "Git ✓" : "Git 未配置";
         }
 
-        _git.StartAutoCommit(config.AutoCommitDelaySeconds);
+        // 自动提交定时器：按配置决定启停
+        if (config.AutoCommit)
+            _git.StartAutoCommit(config.AutoCommitDelaySeconds);
+        else
+            _git.StopAutoCommit();
+
+        // 同步到设置窗口（复选框默认值来自真实配置）
+        Sync.AutoCommit = config.AutoCommit;
+        Sync.AutoPull = config.AutoPullOnStartup;
 
         // 自动 Pull
         if (_git.IsConfigured && config.AutoPullOnStartup)
@@ -205,24 +225,45 @@ public class MainViewModel : ViewModelBaseWithCommands
         WindowTitle = $"WebForge — {meta?.Title ?? relativePath}";
     }
 
-    public void SaveFile()
+    /// <summary>
+    /// 保存当前标签页。先向 Monaco 实时取回内容，
+    /// 避免 300ms 防抖导致保存时丢掉最后输入的字。
+    /// </summary>
+    public async Task SaveFileAsync()
     {
         if (_vault == null) return;
 
         var tab = Editor.ActiveTab;
         if (tab == null) return;
 
-        var html = Editor.GetCurrentContent();
-        if (string.IsNullOrEmpty(html)) return;
+        try
+        {
+            var html = await GetFreshEditorContentAsync();
+            if (string.IsNullOrEmpty(html)) return;
 
-        tab.Content = html;
-        tab.IsDirty = false;
-        _vault.SaveHtml(tab.FilePath, html, Editor.CurrentMeta);
-        _git?.MarkDirty();
+            tab.Content = html;
+            tab.IsDirty = false;
+            _vault.SaveHtml(tab.FilePath, html, Editor.CurrentMeta);
+            _git?.MarkDirty();
 
-        RefreshFileTree();
-        StatusText = $"已保存: {tab.FilePath}";
-        SyncStatus = "⚫ 待提交";
+            RefreshFileTree();
+            StatusText = $"已保存: {tab.FilePath}";
+            SyncStatus = "⚫ 待提交";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"❌ 保存失败: {ex.Message}";
+        }
+    }
+
+    private async Task<string?> GetFreshEditorContentAsync()
+    {
+        if (EditorContentProvider != null)
+        {
+            var fresh = await EditorContentProvider();
+            if (fresh != null) return fresh;
+        }
+        return Editor.GetCurrentContent();
     }
 
     public void DeleteFile()
@@ -249,7 +290,7 @@ public class MainViewModel : ViewModelBaseWithCommands
                 else
                     System.IO.File.Delete(fullPath);
 
-                Editor.Clear();
+                Editor.CloseTabsUnderPath(selected.RelativePath);
                 RefreshFileTree();
                 _git?.MarkDirty();
                 StatusText = $"🗑️ 已删除: {selected.Name}";
@@ -273,7 +314,7 @@ public class MainViewModel : ViewModelBaseWithCommands
         if (result2 == MessageBoxResult.Yes)
         {
             _vault.DeleteFile(Editor.CurrentPath);
-            Editor.Clear();
+            Editor.CloseTabsUnderPath(Editor.CurrentPath!);
             RefreshFileTree();
             _git?.MarkDirty();
             StatusText = "文件已删除";
@@ -444,6 +485,8 @@ public class MainViewModel : ViewModelBaseWithCommands
         {
             SyncStatus = "✅ 已拉取";
             RefreshFileTree();
+            // 远端更新可能影响已打开的标签页：从磁盘重载（跳过有未保存修改的）
+            if (_vault != null) Editor.ReloadFromDisk(_vault);
             StatusText = result.Message;
         }
         else if (result.Message.Contains("冲突"))
@@ -478,13 +521,6 @@ public class MainViewModel : ViewModelBaseWithCommands
 
     // 冲突事件
     public event Action<string>? OnConflictsDetected;
-
-    // ═══════ 布局 ═══════
-
-    public void ToggleLayout()
-    {
-        Editor.ToggleLayout();
-    }
 
     public void ToggleTerminal()
     {

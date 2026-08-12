@@ -2,7 +2,7 @@
 // WebForge Collector — Popup Script
 // ═══════════════════════════════════════
 
-const API_BASE_PORTS = [18522]; // 尝试的端口列表（会轮询）
+const API_BASE_PORTS = Array.from({ length: 11 }, (_, i) => 18522 + i); // 与桌面端端口自动递增策略匹配
 let apiPort = null;
 let currentTab = null;
 
@@ -186,7 +186,9 @@ async function onSave() {
 
 // ═══════ 页面内容提取（注入到页面中执行） ═══════
 
-function extractPageHtml(shouldInline) {
+// 注意：必须是 async 函数，内部有 await 的 canvas 图片转换，
+// chrome.scripting.executeScript 会等待返回的 Promise。
+async function extractPageHtml(shouldInline) {
     const clone = document.documentElement.cloneNode(true);
 
     // 移除所有 <script> 标签（安全 + 减少体积）
@@ -209,8 +211,10 @@ function extractPageHtml(shouldInline) {
             }
         });
 
-        // 将图片转为 data URI（通过 canvas）
-        clone.querySelectorAll('img[src]').forEach(async img => {
+        // 将图片转为 data URI（通过 canvas）——异步转换必须 await，
+        // 否则 outerHTML 会在转换完成前返回，"内联图片"永远不生效
+        const imgs = Array.from(clone.querySelectorAll('img[src]'));
+        await Promise.all(imgs.map(async img => {
             const src = img.getAttribute('src');
             if (!src || src.startsWith('data:')) return;
 
@@ -227,7 +231,7 @@ function extractPageHtml(shouldInline) {
                 img.setAttribute('src', dataUri);
                 img.setAttribute('data-webforge-original-src', src);
             } catch (_) { }
-        });
+        }));
     }
 
     // 添加保存来源标记
