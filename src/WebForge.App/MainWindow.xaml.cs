@@ -873,12 +873,15 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 切换/打开标签前，把 Monaco 中可能还在 800ms 防抖里的最新内容写回当前标签，
-    /// 避免"打完字立刻切标签"丢掉最后的输入。
+    /// 避免“打完字立刻切标签”丢掉最后的输入。
+    /// 先用 JS 侧的脏标记判断有没有未同步输入：没有就跳过整篇内容回传
+    /// （36MB 的页面在 WebView 来回序列化一次上百毫秒，是切换慢的主因之一）。
     /// </summary>
     private async Task FlushEditorToActiveTabAsync()
     {
         var tab = _viewModel.Editor.ActiveTab;
         if (tab == null || _webViewManager == null) return;
+        if (!await _webViewManager.HasPendingChanges()) return;
         var content = await _webViewManager.GetEditorContent();
         if (content != null && content != tab.Content)
         {
@@ -1128,6 +1131,11 @@ public partial class MainWindow : Window
             return true;
         }
         if (!node.IsDirectory) return false;
+
+        // 只沿目标路径的祖先链展开/下钻。原来的深度优先遍历会把目标之前
+        // 遇到的所有兄弟目录（含整个子树）全部展开——“刷新后文件夹全开”的根源
+        var prefix = node.RelativePath + "/";
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
 
         if (!tvi.IsExpanded) tvi.IsExpanded = true;
         tvi.UpdateLayout();

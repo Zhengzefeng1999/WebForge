@@ -148,10 +148,16 @@ public class WebViewManager : IDisposable
 
     // ═══════ C# → JS ═══════
 
+    private int _contentGen;          // 内容代号：与 JS 端同步递增，鉴别迟到的 contentChanged 消息
+    private string? _lastEditorContent; // 上次灌入编辑器的内容，相同则跳过（重复点击同一文件）
+
     public async Task SetEditorContent(string html)
     {
         if (!_editorReady || _editorWebView == null) return;
+        if (html == _lastEditorContent) return;
+        _lastEditorContent = html;
         var escaped = EscapeForJs(html);
+        _contentGen++;
         await _editorWebView.CoreWebView2.ExecuteScriptAsync($"monacoBridge.setContent({escaped});");
     }
 
@@ -167,11 +173,31 @@ public class WebViewManager : IDisposable
             var json = await _editorWebView.CoreWebView2.ExecuteScriptAsync("monacoBridge.getContent();");
             if (string.IsNullOrWhiteSpace(json)) return null;
             // ExecuteScriptAsync 对字符串返回 JSON 编码结果（带引号）
-            return JsonSerializer.Deserialize<string>(json);
+            var content = JsonSerializer.Deserialize<string>(json);
+            if (content != null) _lastEditorContent = content;
+            return content;
         }
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// 编辑器里是否有尚未同步回 C# 的用户输入。
+    /// JS 侧布尔脏标记，比整篇回传内容便宜几个数量级（大文件切换前先问这个）。
+    /// </summary>
+    public async Task<bool> HasPendingChanges()
+    {
+        if (!_editorReady || _editorWebView == null) return false;
+        try
+        {
+            var json = await _editorWebView.CoreWebView2.ExecuteScriptAsync("monacoBridge.hasPendingChanges();");
+            return json != null && json.Trim().Trim('"') == "true";
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -181,24 +207,51 @@ public class WebViewManager : IDisposable
         await _editorWebView.CoreWebView2.ExecuteScriptAsync($"monacoBridge.setTheme('{theme}');");
     }
 
+    private string? _lastPreviewHtml; // 上次渲染的预览内容，相同则跳过重渲染
+
     public void UpdatePreview(string html)
     {
         if (!_previewReady || _previewWebView == null) return;
+        if (html == _lastPreviewHtml) return; // 内容没变不重渲染（重复切换同一文件）
+        _lastPreviewHtml = html;
         try
         {
-            if (_previewDir != null)
-            {
-                // 写入临时文件再 Navigate：绕过 NavigateToString 的内容大小/字符限制。
-                // 每次带递增版本号参数，避免虚拟主机文件服务的缓存返回旧内容。
-                var path = Path.Combine(_previewDir, "preview.html");
-                File.WriteAllText(path, html, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-                _previewVersion++;
-                _previewWebView.CoreWebView2.Navigate($"https://{PreviewHost}/preview.html?v={_previewVersion}");
-            }
-            else
+            if (_previewDir == null)
             {
                 _previewWebView.NavigateToString(html);
+                return;
             }
+
+            var version = ++_previewVersion;
+            var dir = _previewDir;
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            // 大页面写盘放后台线程（几十 MB 的文件在 UI 线程同步写会明显卡顿），
+            // 写完只做最新版本的导航（旧任务直接作废，防止乱序覆盖）
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    File.WriteAllText(Path.Combine(dir, "preview.html"), html,
+                        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                }
+                catch
+                {
+                    return;
+                }
+                if (version != _previewVersion) return; // 已有更新内容，放弃过期导航
+
+                void NavigatePreview()
+                {
+                    if (version != _previewVersion || !_previewReady || _previewWebView == null) return;
+                    try
+                    {
+                        _previewWebView.CoreWebView2.Navigate($"https://{PreviewHost}/preview.html?v={version}");
+                    }
+                    catch { }
+                }
+                if (dispatcher != null) dispatcher.BeginInvoke(new Action(NavigatePreview));
+                else NavigatePreview();
+            });
         }
         catch
         {
@@ -218,6 +271,9 @@ public class WebViewManager : IDisposable
             switch (msg.Type)
             {
                 case "contentChanged":
+                    // 内容代号不匹配 = 旧标签的迟到消息，丢弃（防止串到新标签上）
+                    if (msg.Gen != _contentGen) break;
+                    _lastEditorContent = msg.Data ?? "";
                     OnEditorContentChanged?.Invoke(msg.Data ?? "");
                     break;
                 case "editorReady":
@@ -300,19 +356,32 @@ public class WebViewManager : IDisposable
             });
             
             // 程序性 setContent 会触发 onDidChangeModelContent，
-            // 用标志跳过紧随其后的第一次事件，避免"打开文件即变脏"。
+            // 用标志跳过紧随其后的第一次事件，避免“打开文件即变脏”。
             var suppressNextChange = false;
+            // 内容代号：每次程序性 setContent 换代；未发送的旧防抖一律作废，
+            // 已发送的迟到消息由 C# 侧按代号丢弃（防止旧标签编辑串到新标签）
+            var contentGen = 0;
+            // 是否有尚未同步给 C# 的用户输入。切标签前 C# 先问这个，
+            // 没有就不回传整篇内容（大文件切换性能的关键）
+            var dirtySinceSync = false;
             
             window.monacoBridge = {
                 setContent: function(html) {
                     // 清掉 pending 的防抖：否则它会在 setValue 后带着新内容误发
                     // contentChanged，把旧标签的编辑串到当前标签上
                     clearTimeout(debounceTimer);
+                    contentGen++;
                     suppressNextChange = true;
+                    dirtySinceSync = false;
                     editor.setValue(html);
                 },
                 setTheme: function(theme) { monaco.editor.setTheme(theme || 'vs-dark'); },
                 getContent: function() { return editor.getValue(); },
+                hasPendingChanges: function() {
+                    var d = dirtySinceSync;
+                    dirtySinceSync = false;
+                    return d;
+                },
                 insertText: function(text) {
                     editor.executeEdits('bridge', [{ range: editor.getSelection(), text: text }]);
                 }
@@ -324,11 +393,15 @@ public class WebViewManager : IDisposable
                     suppressNextChange = false;
                     return;
                 }
+                dirtySinceSync = true;
                 clearTimeout(debounceTimer);
+                var myGen = contentGen;
                 // 800ms 防抖：减少预览 NavigateToString 重载频率（太短会闪烁/卡顿）
                 debounceTimer = setTimeout(function () {
+                    if (myGen !== contentGen) return; // 内容已被程序性替换，作废
                     chrome.webview.postMessage({
                         type: 'contentChanged',
+                        gen: myGen,
                         data: editor.getValue()
                     });
                 }, 800);
@@ -410,4 +483,5 @@ public class EditorMessage
 {
     public string Type { get; set; } = "";
     public string? Data { get; set; }
+    public int Gen { get; set; }
 }
