@@ -17,13 +17,22 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARIAL_BLACK = r"C:\Windows\Fonts\ariblk.ttf"
 
 # ── 配色 ──
-BG_TOP = (51, 63, 84)        # 深钢蓝 上
-BG_BOTTOM = (21, 28, 40)     # 深钢蓝 下
+BG_TOP = (74, 87, 160)        # 蔗蓝 上（默认）
+BG_BOTTOM = (36, 43, 82)      # 蔗蓝 下（默认）
 FG_TEXT = (247, 249, 252)    # 近白
 ACCENT = (242, 169, 59)      # 锻火琥珀
 ACCENT_DARK = (224, 138, 46)
 ACCENT_CYAN = (79, 184, 201)  # 备选青蓝
 ACCENT_CYAN_DARK = (51, 145, 163)
+
+# 候选底色（更舒适的变体）
+BG_VARIANTS = {
+    "charcoal": ((71, 77, 86), (34, 38, 43)),     # 暖炭灰：中性、护眼，琥珀最像炉火
+    "morandi":  ((77, 92, 116), (42, 50, 64)),    # 莫兰迪灰蓝：低饱和，契合 App 莫兰迪系
+    "teal":     ((61, 107, 111), (27, 52, 56)),   # 深青墨绿：冷静，琥珀对比强
+    "indigo":   ((74, 87, 160), (36, 43, 82)),    # 蔗蓝：更饱满的蓝
+    "brown":    ((85, 70, 58), (43, 32, 24)),     # 深棕皮革：锻造坊暖色调
+}
 
 S = 1024  # 超采样画布
 
@@ -36,7 +45,8 @@ def lerp(c1, c2, t):
     return tuple(int(a + (b - a) * t) for a, b in zip(c1, c2))
 
 
-def make_tile(size, accent, accent_dark, text_fg=FG_TEXT, with_brackets=True):
+def make_tile(size, accent, accent_dark, text_fg=FG_TEXT, with_brackets=True,
+              bg=(BG_TOP, BG_BOTTOM)):
     """按目标尺寸渲染一整块图标（内部 4x 超采样）。"""
     ss = 4
     canvas = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
@@ -48,7 +58,7 @@ def make_tile(size, accent, accent_dark, text_fg=FG_TEXT, with_brackets=True):
     gd = ImageDraw.Draw(grad)
     for y in range(canvas.height):
         t = y / canvas.height
-        gd.line([(0, y), (canvas.width, y)], fill=lerp(BG_TOP, BG_BOTTOM, t) + (255,))
+        gd.line([(0, y), (canvas.width, y)], fill=lerp(bg[0], bg[1], t) + (255,))
     mask = Image.new("L", canvas.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, canvas.width - 1, canvas.height - 1],
                                            radius=r, fill=255)
@@ -112,7 +122,7 @@ def make_tile(size, accent, accent_dark, text_fg=FG_TEXT, with_brackets=True):
     return canvas.resize((size, size), Image.LANCZOS)
 
 
-def make_small(size, accent, accent_dark):
+def make_small(size, accent, accent_dark, bg=(BG_TOP, BG_BOTTOM)):
     """小尺寸简化版：只留 HTML 字母 + 锻火条（无括号）。"""
     ss = 4
     canvas = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
@@ -122,7 +132,7 @@ def make_small(size, accent, accent_dark):
     gd = ImageDraw.Draw(grad)
     for y in range(canvas.height):
         t = y / canvas.height
-        gd.line([(0, y), (canvas.width, y)], fill=lerp(BG_TOP, BG_BOTTOM, t) + (255,))
+        gd.line([(0, y), (canvas.width, y)], fill=lerp(bg[0], bg[1], t) + (255,))
     mask = Image.new("L", canvas.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, canvas.width - 1, canvas.height - 1],
                                            radius=r, fill=255)
@@ -164,8 +174,8 @@ def svg_source(accent_hex, accent_dark_hex, path):
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="256" height="256">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#333F54"/>
-      <stop offset="1" stop-color="#151C28"/>
+      <stop offset="0" stop-color="#4A57A0"/>
+      <stop offset="1" stop-color="#242B52"/>
     </linearGradient>
     <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="{accent_hex}"/>
@@ -194,6 +204,13 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(ext_dir, exist_ok=True)
 
+    # 底色变体预览（供对比挑选，不覆盖主图标）
+    for name, (top, bot) in BG_VARIANTS.items():
+        make_tile(256, ACCENT, ACCENT_DARK, bg=(top, bot)).save(
+            os.path.join(out_dir, f"webforge-icon-bg-{name}-256.png"))
+    _make_bg_comparison(out_dir)
+    print("bg variants done")
+
     # 预览图（琥珀主方案 + 青蓝备选）
     make_tile(256, ACCENT, ACCENT_DARK).save(os.path.join(out_dir, "webforge-icon-amber-256.png"))
     make_tile(256, ACCENT_CYAN, ACCENT_CYAN_DARK).save(
@@ -210,6 +227,26 @@ def main():
     _write_ico(ico_path, icons)
     print(f"ICO -> {ico_path} ({len(icons)} sizes)")
     main_ext_icons(ext_dir)
+
+
+def _make_bg_comparison(out_dir):
+    """拼一张底色对比图（旧钢蓝作参照 + 5 变体），带中文标签。"""
+    labels = ["旧钢蓝", "暖炭灰", "莫兰迪灰蓝", "深青墨绿", "蔗蓝(当前)", "深棕皮革"]
+    tops = [(51, 63, 84)] + [v[0] for v in BG_VARIANTS.values()]
+    bots = [(21, 28, 40)] + [v[1] for v in BG_VARIANTS.values()]
+    cell, pad, label_h = 256, 20, 44
+    w = cell * len(labels) + pad * (len(labels) + 1)
+    h = cell + label_h + pad * 2
+    sheet = Image.new("RGBA", (w, h), (30, 32, 38, 255))
+    d = ImageDraw.Draw(sheet)
+    label_font = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", 20)
+    for i, (lab, top, bot) in enumerate(zip(labels, tops, bots)):
+        x = pad + i * (cell + pad)
+        img = make_tile(256, ACCENT, ACCENT_DARK, bg=(top, bot))
+        sheet.paste(img, (x, pad), img)
+        tw = d.textbbox((0, 0), lab, font=label_font)[2]
+        d.text((x + (cell - tw) / 2, pad + cell + 12), lab, font=label_font, fill=(220, 222, 228, 255))
+    sheet.save(os.path.join(out_dir, "bg-comparison.png"))
 
 
 def _write_ico(path, images):
