@@ -1050,7 +1050,9 @@ public partial class MainWindow : Window
 
         // 从纯源码切回含预览的模式时，补一次刷新（源码模式下预览更新是被跳过的）
         if (mode != "source" && _webViewManager != null && !string.IsNullOrEmpty(_viewModel.Editor.HtmlContent))
-            _webViewManager.UpdatePreview(_viewModel.Editor.HtmlContent);
+            _webViewManager.UpdatePreview(_viewModel.Editor.HtmlContent,
+                _viewModel.Vault?.VaultPath,
+                _viewModel.Editor.ActiveTab?.FilePath);
     }
 
     // ═══════ 文件树 ═══════
@@ -1520,14 +1522,18 @@ public partial class MainWindow : Window
     {
         // 预览面板隐藏时跳过刷新（整页写临时文件 + Navigate 很耗），切回时会补刷
         if (_viewMode == "source") return;
-        _webViewManager?.UpdatePreview(html);
+        _webViewManager?.UpdatePreview(html,
+            _viewModel.Vault?.VaultPath,
+            _viewModel.Editor.ActiveTab?.FilePath);
     }
 
     // ═══════ API 服务 ═══════
 
     private void InitializeApiServer()
     {
-        _apiServer = new LocalApiServer(async (req) =>
+        // 保存回调（扩展保存页面）
+        _apiServer = new LocalApiServer(
+        async (req) =>
         {
             return await Dispatcher.Invoke(async () =>
             {
@@ -1579,6 +1585,23 @@ public partial class MainWindow : Window
                 {
                     return new SavePageResponse { Success = false, Error = ex.Message };
                 }
+            });
+        },
+        // 打开文件回调（路径须在 Vault 内）
+        async (req) =>
+        {
+            await Dispatcher.InvokeAsync(async () =>
+            {
+                if (_viewModel.Vault == null) return;
+                var path = (req.Path ?? "").Replace('\\', '/');
+                if (!_viewModel.Vault.IsPathSafe(path) || !_viewModel.Vault.FileExists(path)) return;
+                await FlushEditorToActiveTabAsync();
+                _viewModel.OpenFile(path);
+                UpdateFileTreeVisibility();
+                var tab = _viewModel.Editor.ActiveTab;
+                if (_webViewManager != null && tab != null)
+                    await _webViewManager.SetEditorContent(tab.Content);
+                Activate();
             });
         });
 

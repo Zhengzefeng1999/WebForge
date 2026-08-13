@@ -24,12 +24,16 @@ public class LocalApiServer : IDisposable
 
     // 回调：收到保存请求时调用
     private readonly Func<SavePageRequest, Task<SavePageResponse>>? _onSavePage;
+    // 回调：收到打开文件请求时调用（浏览器扩展/自动化触发）
+    private readonly Func<OpenFileRequest, Task>? _onOpenFile;
 
     public int ActualPort { get; private set; }
 
-    public LocalApiServer(Func<SavePageRequest, Task<SavePageResponse>> onSavePage)
+    public LocalApiServer(Func<SavePageRequest, Task<SavePageResponse>> onSavePage,
+        Func<OpenFileRequest, Task>? onOpenFile = null)
     {
         _onSavePage = onSavePage;
+        _onOpenFile = onOpenFile;
     }
 
     public void Start()
@@ -71,11 +75,20 @@ public class LocalApiServer : IDisposable
             }
         });
 
-        // POST /api/open-file — 打开指定文件
-        app.MapPost("/api/open-file", (OpenFileRequest req) =>
+        // POST /api/open-file — 打开指定文件（路径须在 Vault 内）
+        app.MapPost("/api/open-file", async (OpenFileRequest req) =>
         {
-            // TODO: 通知主窗口打开文件
-            return Results.Ok(new { received = true, path = req.Path });
+            if (_onOpenFile == null)
+                return Results.Json(new { received = false, error = "服务未就绪" });
+            try
+            {
+                await _onOpenFile(req);
+                return Results.Json(new { received = true, path = req.Path });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { received = false, error = ex.Message });
+            }
         });
 
         _host = app;

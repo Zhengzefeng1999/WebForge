@@ -3,6 +3,7 @@ using Microsoft.Web.WebView2.Core;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using WebForge.Core.Services;
 
 namespace WebForge.App.Services;
 
@@ -22,6 +23,7 @@ public class WebViewManager : IDisposable
     private const string PreviewHost = "preview.local";
     private string? _previewDir;
     private long _previewVersion;
+    private string? _mappedVaultRoot; // 已映射到 vault.local 的 Vault 根目录（避免重复映射）
 
     public event Action<string>? OnEditorContentChanged;
     public event Action? OnEditorReady;
@@ -209,9 +211,37 @@ public class WebViewManager : IDisposable
 
     private string? _lastPreviewHtml; // 上次渲染的预览内容，相同则跳过重渲染
 
-    public void UpdatePreview(string html)
+    /// <summary>
+    /// 更新预览。vaultRoot + fileRelativePath 提供时，HTML 里的相对本地资源
+    /// （图片/视频/样式等）会改写为 vault.local 绝对 URL 并加载（见 PreviewAssetRewriter）。
+    /// </summary>
+    public void UpdatePreview(string html, string? vaultRoot = null, string? fileRelativePath = null)
     {
         if (!_previewReady || _previewWebView == null) return;
+
+        // 相对本地资源经 vault.local 虚拟主机加载（映射到 Vault 根，按需更新）
+        if (!string.IsNullOrEmpty(vaultRoot))
+        {
+            if (!string.Equals(vaultRoot, _mappedVaultRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    _previewWebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                        PreviewAssetRewriter.VaultHost, vaultRoot,
+                        CoreWebView2HostResourceAccessKind.Allow);
+                    _mappedVaultRoot = vaultRoot;
+                }
+                catch
+                {
+                    // 映射失败不阻断预览（相对资源按原样加载不到而已）
+                }
+            }
+            var dir = string.IsNullOrEmpty(fileRelativePath)
+                ? ""
+                : Path.GetDirectoryName(fileRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? "";
+            html = PreviewAssetRewriter.Rewrite(html, dir);
+        }
+
         if (html == _lastPreviewHtml) return; // 内容没变不重渲染（重复切换同一文件）
         _lastPreviewHtml = html;
         try
