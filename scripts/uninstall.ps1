@@ -1,4 +1,4 @@
-# WebForge uninstaller (per-user)
+﻿# WebForge uninstaller (per-user)
 # Removes shortcut, registry entries and the install dir.
 # NOTE: your Vault folders (the HTML collections) are NOT touched.
 $ErrorActionPreference = 'SilentlyContinue'

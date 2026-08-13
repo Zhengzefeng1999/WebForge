@@ -1,10 +1,14 @@
-# WebForge installer (per-user, no admin required)
+﻿# WebForge installer (per-user, no admin required)
 # Registers the app into Windows so it shows in Start menu, Win+R, and Settings > Apps.
 # Re-run after each release to update (idempotent).
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ExeSource   = Join-Path $ScriptDir '..\publish\WebForge.exe'
+# exe 来源：优先同目录（安装包 zip 解压后布局），其次仓库 publish/ 目录（开发机直装）
+$ExeSource   = Join-Path $ScriptDir 'WebForge.exe'
+if (-not (Test-Path $ExeSource)) {
+    $ExeSource = Join-Path $ScriptDir '..\publish\WebForge.exe'
+}
 $InstallDir  = Join-Path $env:LOCALAPPDATA 'Programs\WebForge'
 $ExeTarget   = Join-Path $InstallDir 'WebForge.exe'
 $Version     = '2.2.2'   # bump with each release
