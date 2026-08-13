@@ -292,6 +292,9 @@ public class SidebarViewModel : ViewModelBaseWithCommands
         {
             if (a.IsDirectory != b.IsDirectory)
                 return a.IsDirectory ? -1 : 1;
+            // 文件：置顶优先，其次名称（之前只按名称，置顶排序被抹掉）
+            if (a.IsPinned != b.IsPinned)
+                return a.IsPinned ? -1 : 1;
             return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
         });
 

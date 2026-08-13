@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:WebForge.App.ViewModels"
         Title="WebForge"
+        Icon="pack://application:,,,/WebForge;component/app.ico"
         Width="1400" Height="900"
         MinWidth="900" MinHeight="550"
         WindowStartupLocation="CenterScreen"
@@ -49,7 +50,9 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <TextBlock Text="⛏️" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <Image Source="pack://application:,,,/WebForge;component/app.ico" Width="15" Height="15"
+                           VerticalAlignment="Center" Margin="0,0,6,0"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
                     <TextBlock Text="WebForge" Foreground="{DynamicResource TextBrush}" FontSize="12" FontWeight="SemiBold" />
                     <TextBlock Text="{Binding WindowTitle}" Foreground="{DynamicResource TextDimBrush}" FontSize="11" 
                                VerticalAlignment="Center" Margin="10,0,0,0" MaxWidth="300" TextTrimming="CharacterEllipsis" />
@@ -269,6 +272,7 @@
                                   Drop="FileTree_Drop"
                                   PreviewMouseLeftButtonDown="FileTree_PreviewMouseLeftButtonDown"
                                   PreviewMouseMove="FileTree_PreviewMouseMove"
+                                  PreviewMouseRightButtonDown="FileTree_PreviewMouseRightButtonDown"
                                   Background="Transparent" BorderThickness="0"
                                   Margin="4,0" Visibility="Collapsed"
                                   HorizontalAlignment="Stretch"
@@ -286,6 +290,7 @@
                                     <Separator />
                                     <MenuItem Header="🔍 在文件夹中搜索" Click="MenuSearchFolder_Click" />
                                     <Separator />
+                                    <MenuItem Header="📌 置顶/取消置顶" Click="MenuTogglePin_Click" />
                                     <MenuItem Header="✏️ 重命名 (F2)" Click="MenuRename_Click" />
                                     <MenuItem Header="🗑️ 删除" Click="MenuDelete_Click" />
                                 </ContextMenu>
@@ -296,6 +301,7 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0">
                                             <TextBlock.Style>
@@ -313,6 +319,9 @@
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" 
                                                    FontSize="12.5" TextTrimming="CharacterEllipsis"
                                                    ToolTip="{Binding Name}" />
+                                        <TextBlock Grid.Column="2" Text="📌" FontSize="10" VerticalAlignment="Center"
+                                                   Margin="4,0,0,0"
+                                                   Visibility="{Binding IsPinned, Converter={StaticResource BoolToVisibility}}" />
                                     </Grid>
                                 </HierarchicalDataTemplate>
                             </TreeView.Resources>

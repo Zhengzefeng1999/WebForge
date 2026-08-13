@@ -5,6 +5,7 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <RootNamespace>WebForge.App</RootNamespace>
     <AssemblyName>WebForge</AssemblyName>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -31,6 +32,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\WebForge.Core\WebForge.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 应用图标：exe 图标（ApplicationIcon）+ 窗口/标题栏图标（WPF Resource） -->
+  <ItemGroup>
+    <Resource Include="app.ico" />
   </ItemGroup>
 
   <!-- Monaco Editor static files (bundle in single-file publish) -->

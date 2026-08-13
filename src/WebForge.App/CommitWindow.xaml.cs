@@ -44,7 +44,7 @@ public partial class CommitWindow : Window
         }
     }
 
-    private void BtnCommit_Click(object sender, RoutedEventArgs e)
+    private async void BtnCommit_Click(object sender, RoutedEventArgs e)
     {
         var message = TxtMessage.Text.Trim();
         if (string.IsNullOrWhiteSpace(message))
@@ -58,7 +58,8 @@ public partial class CommitWindow : Window
         TxtStatus.Text = "⏳ 正在提交...";
         TxtStatus.Foreground = FindResource("TextDimBrush") as System.Windows.Media.Brush;
 
-        var result = _mainVm.DoCommit(message);
+        // libgit2 全量 stage 大 Vault 会卡 UI，移到后台线程
+        var result = await Task.Run(() => _mainVm.DoCommit(message));
 
         if (result.Success)
         {

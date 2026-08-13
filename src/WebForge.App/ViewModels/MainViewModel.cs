@@ -128,6 +128,14 @@ public class MainViewModel : ViewModelBaseWithCommands
 
     public void LoadVault(string path)
     {
+        // 释放上一个 Vault 的 Git 服务（否则旧自动提交定时器继续跑、旧 token 留在内存）
+        if (_git != null)
+        {
+            _git.StopAutoCommit();
+            _git.Dispose();
+            _git = null;
+        }
+
         _vault = new VaultService(path);
         _vault.Initialize();
 
@@ -170,8 +178,8 @@ public class MainViewModel : ViewModelBaseWithCommands
             SyncStatus = _git.IsConfigured ? "Git ✓" : "Git 未配置";
         }
 
-        // 自动提交定时器：按配置决定启停
-        if (config.AutoCommit)
+        // 自动提交定时器：仅当 Git 已配置且开启时才跑（否则每 5 秒空转）
+        if (_git.IsConfigured && config.AutoCommit)
             _git.StartAutoCommit(config.AutoCommitDelaySeconds);
         else
             _git.StopAutoCommit();
@@ -232,27 +240,56 @@ public class MainViewModel : ViewModelBaseWithCommands
     public async Task SaveFileAsync()
     {
         if (_vault == null) return;
-
         var tab = Editor.ActiveTab;
         if (tab == null) return;
 
-        try
+        if (await SaveTabAsync(tab))
         {
-            var html = await GetFreshEditorContentAsync();
-            if (string.IsNullOrEmpty(html)) return;
-
-            tab.Content = html;
-            tab.IsDirty = false;
-            _vault.SaveHtml(tab.FilePath, html, Editor.CurrentMeta);
-            _git?.MarkDirty();
-
             RefreshFileTree();
             StatusText = $"已保存: {tab.FilePath}";
             SyncStatus = "⚫ 待提交";
         }
+        // 失败提示由 SaveTabAsync 写入 StatusText
+    }
+
+    /// <summary>
+    /// 保存指定标签页（活动标签从 Monaco 实时取内容），成功返回 true。
+    /// 供 Ctrl+S、退出前保存、关闭脏标签三个入口共用。
+    /// </summary>
+    public async Task<bool> SaveTabAsync(EditorTab tab)
+    {
+        if (_vault == null) return false;
+        try
+        {
+            var html = tab.Content;
+            if (ReferenceEquals(tab, Editor.ActiveTab))
+            {
+                var fresh = await GetFreshEditorContentAsync();
+                if (fresh != null) html = fresh;
+            }
+
+            // 编辑器尚未就绪时不能静默失败：给出明确提示
+            if (string.IsNullOrEmpty(html))
+            {
+                StatusText = "⚠️ 编辑器尚未就绪，保存失败";
+                return false;
+            }
+
+            tab.Content = html;
+            tab.IsDirty = false;
+            _vault.SaveHtml(tab.FilePath, html, tab.Meta);
+            _git?.MarkDirty();
+            if (ReferenceEquals(tab, Editor.ActiveTab))
+            {
+                Editor.IsDirty = false;
+                Editor.StatusText = tab.Title;
+            }
+            return true;
+        }
         catch (Exception ex)
         {
             StatusText = $"❌ 保存失败: {ex.Message}";
+            return false;
         }
     }
 
@@ -263,7 +300,9 @@ public class MainViewModel : ViewModelBaseWithCommands
             var fresh = await EditorContentProvider();
             if (fresh != null) return fresh;
         }
-        return Editor.GetCurrentContent();
+        // JS 端程序性 setContent 会抑制 contentChanged，缓存可能为空：回退到标签页内容
+        var current = Editor.GetCurrentContent();
+        return string.IsNullOrEmpty(current) ? Editor.ActiveTab?.Content : current;
     }
 
     public void DeleteFile()
@@ -331,7 +370,7 @@ public class MainViewModel : ViewModelBaseWithCommands
 
         try
         {
-            var scraper = new WebForge.Core.Services.ScraperService();
+            using var scraper = new WebForge.Core.Services.ScraperService();
             var result = await scraper.ScrapeAsync(url);
 
             if (!result.Success)

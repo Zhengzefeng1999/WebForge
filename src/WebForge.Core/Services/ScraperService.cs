@@ -9,7 +9,7 @@ namespace WebForge.Core.Services;
 /// 网页抓取 + CSS/图片内联 base64。
 /// 将外部页面转换为自包含的单个 HTML 文件。
 /// </summary>
-public class ScraperService
+public class ScraperService : IDisposable
 {
     private readonly HttpClient _http;
     private static readonly HashSet<string> InlineableImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"];
@@ -95,6 +95,46 @@ public class ScraperService
                 Error = ex.Message,
             };
         }
+    }
+
+    /// <summary>
+    /// 处理浏览器扩展提交的 HTML 中的资源内联标记：
+    /// 1. 带 data-webforge-inline 属性的 <link>（扩展因跨域无法自己抓 CSS，只打了标记）→ 下载并替换为 <style>
+    /// 2. 仍是外链的 <img>（扩展 canvas 转 data URI 失败的那些）→ 桌面端下载内联
+    /// 返回处理后的 HTML；失败项保持原样，不抛异常。
+    /// </summary>
+    public async Task<string> InlineMarkedAsync(string html, Uri baseUri)
+    {
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+
+        // 1. 扩展标记的样式表
+        var marked = doc.DocumentNode.SelectNodes("//link[@data-webforge-inline]")?.ToList() ?? [];
+        foreach (var link in marked)
+        {
+            var href = link.GetAttributeValue("data-webforge-inline", "");
+            link.Attributes.Remove("data-webforge-inline");
+            if (string.IsNullOrWhiteSpace(href)) continue;
+
+            try
+            {
+                var cssUri = ResolveUri(href, baseUri);
+                if (cssUri == null) continue;
+                var css = await _http.GetStringAsync(cssUri);
+                var styleNode = doc.CreateElement("style");
+                styleNode.InnerHtml = css;
+                link.ParentNode?.ReplaceChild(styleNode, link);
+            }
+            catch
+            {
+                // 下载失败：保留原始 <link>
+            }
+        }
+
+        // 2. 仍是外链的图片（懒加载 data-src 同样处理）
+        await InlineImagesAsync(doc, baseUri);
+
+        return doc.DocumentNode.OuterHtml;
     }
 
     private async Task InlineStylesheetsAsync(HtmlDocument doc, Uri baseUri)

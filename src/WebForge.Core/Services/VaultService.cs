@@ -104,9 +104,10 @@ public class VaultService
     public HtmlDocumentMeta? ReadMeta(string filePath)
     {
         if (!File.Exists(filePath)) return null;
-        // 只读前 4KB 就够拿到元数据注释了
+        // 读前 32KB：元数据注释块（标题/标签/描述/置顶）远小于此，
+        // 4KB 对长描述+多标签的文件会截断 JSON 导致解析失败、元数据丢失
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var buffer = new byte[4096];
+        var buffer = new byte[32768];
         var bytesRead = fs.Read(buffer, 0, buffer.Length);
         var head = Encoding.UTF8.GetString(buffer, 0, bytesRead);
         return MetaExtractor.Extract(head);
@@ -147,7 +148,10 @@ public class VaultService
             }
         }
 
-        File.WriteAllText(fullPath, html, Encoding.UTF8);
+        // 原子写入：先写临时文件再替换，避免写到一半崩溃损坏页面
+        var tmp = fullPath + ".tmp";
+        File.WriteAllText(tmp, html, Encoding.UTF8);
+        File.Move(tmp, fullPath, true);
     }
 
     /// <summary>
@@ -191,23 +195,33 @@ public class VaultService
         => File.Exists(GetFullPath(relativePath));
 
     /// <summary>
-    /// 获取完整绝对路径。
+    /// 获取完整绝对路径，同时强制路径安全：任何越出 Vault 的路径（..、绝对路径等）直接抛异常。
+    /// 所有读写入口都经由这里，恶意/失误路径在服务层被拦下。
     /// </summary>
     public string GetFullPath(string relativePath)
     {
-        var full = Path.Combine(_vaultPath, relativePath);
-        return Path.GetFullPath(full);
+        var full = Path.GetFullPath(Path.Combine(_vaultPath, relativePath));
+        var vaultFull = Path.GetFullPath(_vaultPath);
+        if (full != vaultFull &&
+            !full.StartsWith(vaultFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"路径越出 Vault 范围: {relativePath}");
+        return full;
     }
 
     /// <summary>
-    /// 确保路径不越出 Vault。
+    /// 检查路径是否越出 Vault（不抛异常）。
     /// </summary>
     public bool IsPathSafe(string relativePath)
     {
-        var full = Path.GetFullPath(Path.Combine(_vaultPath, relativePath));
-        var vaultFull = Path.GetFullPath(_vaultPath);
-        return full.StartsWith(vaultFull + Path.DirectorySeparatorChar)
-            || full == vaultFull;
+        try
+        {
+            GetFullPath(relativePath);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // ═══════ 搜索 ═══════

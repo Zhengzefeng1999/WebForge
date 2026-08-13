@@ -115,18 +115,11 @@ public class EditorViewModel : ViewModelBaseWithCommands
     }
 
     /// <summary>
-    /// 关闭标签页。
+    /// 关闭标签页并切换到相邻标签。脏页确认由 View 层处理
+    /// （需要异步保存，ViewModel 无法访问 Monaco）。
     /// </summary>
     public bool CloseTab(EditorTab tab)
     {
-        if (tab.IsDirty)
-        {
-            var result = System.Windows.MessageBox.Show(
-                $"「{tab.Title}」尚未保存，确定关闭吗？",
-                "WebForge", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning);
-            if (result != System.Windows.MessageBoxResult.Yes) return false;
-        }
-
         var idx = _openTabs.IndexOf(tab);
         _openTabs.Remove(tab);
 
@@ -223,6 +216,7 @@ public class EditorViewModel : ViewModelBaseWithCommands
     public void ReloadFromDisk(WebForge.Core.Services.VaultService vault)
     {
         var reloadedAny = false;
+        var activeReloaded = false;
         foreach (var tab in _openTabs.ToList())
         {
             if (tab.IsDirty) continue; // 不覆盖未保存修改
@@ -233,6 +227,7 @@ public class EditorViewModel : ViewModelBaseWithCommands
             tab.Content = diskHtml;
             tab.Meta = diskMeta;
             tab.Title = diskMeta?.Title ?? Path.GetFileNameWithoutExtension(tab.FilePath);
+            if (ReferenceEquals(tab, ActiveTab)) activeReloaded = true;
             reloadedAny = true;
         }
 
@@ -241,8 +236,15 @@ public class EditorViewModel : ViewModelBaseWithCommands
             var active = ActiveTab;
             if (active != null)
             {
-                HtmlContent = active.Content; // 刷新预览
-                StatusText = $"🔃 已重新加载远端更新: {active.Title}";
+                if (activeReloaded)
+                {
+                    HtmlContent = active.Content; // 刷新预览
+                    StatusText = $"🔃 已重新加载远端更新: {active.Title}";
+                }
+                else
+                {
+                    StatusText = "🔃 已拉取远端更新（当前标签有未保存修改，未覆盖）";
+                }
             }
             OnTabsReloaded?.Invoke();
         }

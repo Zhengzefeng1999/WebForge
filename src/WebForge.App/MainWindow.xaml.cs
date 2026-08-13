@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -10,6 +11,7 @@ using Microsoft.Web.WebView2.Wpf;
 using WebForge.App.Services;
 using WebForge.App.ViewModels;
 using WebForge.Core.Models;
+using WebForge.Core.Services;
 
 namespace WebForge.App;
 
@@ -406,6 +408,17 @@ public partial class MainWindow : Window
         return ""; // 根目录
     }
 
+    /// <summary>
+    /// 新建/重命名名称校验：拒绝非法文件名字符，
+    /// 以及 “.” / “..”（可越过 Vault 路径，属于路径穿越）。
+    /// </summary>
+    private static bool IsValidNewName(string name)
+    {
+        var trimmed = name.Trim();
+        if (trimmed.Length == 0 || trimmed is "." or "..") return false;
+        return trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+    }
+
     private void CreateNewFolder()
     {
         if (_viewModel.Vault == null)
@@ -417,6 +430,11 @@ public partial class MainWindow : Window
         var folderName = PromptWindow.Show(this, "新建文件夹", "输入新文件夹名称：", "新文件夹");
 
         if (string.IsNullOrWhiteSpace(folderName)) return;
+        if (!IsValidNewName(folderName))
+        {
+            _viewModel.StatusText = "❌ 名称包含非法字符（不能含 \\ / : * ? \" < > |，不能是 . 或 ..）";
+            return;
+        }
 
         try
         {
@@ -452,6 +470,11 @@ public partial class MainWindow : Window
         var fileName = PromptWindow.Show(this, "新建 HTML 文件", "输入 HTML 文件名（无需 .html 后缀）：", "新页面");
 
         if (string.IsNullOrWhiteSpace(fileName)) return;
+        if (!IsValidNewName(fileName))
+        {
+            _viewModel.StatusText = "❌ 名称包含非法字符（不能含 \\ / : * ? \" < > |，不能是 . 或 ..）";
+            return;
+        }
         if (!fileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
             fileName += ".html";
 
@@ -478,6 +501,57 @@ public partial class MainWindow : Window
     private void MenuRename_Click(object sender, RoutedEventArgs e) => RenameSelectedNode();
 
     /// <summary>
+    /// 置顶/取消置顶：翻转文件头部元数据的 pinned 字段，
+    /// 同步已打开的标签页，并刷新文件树（置顶文件排到文件夹列表顶部）。
+    /// </summary>
+    private void MenuTogglePin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Vault == null) return;
+        var selected = _viewModel.Sidebar.SelectedNode;
+        if (selected == null || selected.IsDirectory)
+        {
+            _viewModel.StatusText = "请先在文件树中选中一个文件";
+            return;
+        }
+
+        try
+        {
+            var fullPath = _viewModel.Vault.GetFullPath(selected.RelativePath);
+            var html = File.ReadAllText(fullPath, Encoding.UTF8);
+            var meta = MetaExtractor.Extract(html)
+                ?? HtmlDocumentMeta.CreateDefault(Path.GetFileNameWithoutExtension(selected.RelativePath));
+            meta.Pinned = !meta.Pinned;
+            html = MetaExtractor.Embed(html, meta);
+            File.WriteAllText(fullPath, html, Encoding.UTF8);
+
+            // 同步已打开的标签页：脏页只更新 Meta（下次保存时嵌入），干净页连内容一起换
+            foreach (var tab in _viewModel.Editor.OpenTabs)
+            {
+                if (tab.FilePath != selected.RelativePath) continue;
+                tab.Meta = meta;
+                if (!tab.IsDirty) tab.Content = html;
+            }
+            var active = _viewModel.Editor.ActiveTab;
+            if (active != null && active.FilePath == selected.RelativePath && !active.IsDirty)
+            {
+                _viewModel.Editor.HtmlContent = html; // 刷新预览
+                if (_webViewManager != null)
+                    _ = _webViewManager.SetEditorContent(html);
+            }
+
+            var expanded = GetExpandedPaths();
+            _viewModel.RefreshFileTree();
+            RestoreExpandedPaths(expanded);
+            _viewModel.Git?.MarkDirty();
+            _viewModel.StatusText = meta.Pinned ? $"📌 已置顶: {meta.Title}" : $"已取消置顶: {meta.Title}";
+        }
+        catch (Exception ex)
+        {
+            _viewModel.StatusText = $"❌ 置顶失败: {ex.Message}";
+        }
+    }
+
+    /// <summary>
     /// 重命名文件树中选中的文件/文件夹（F2 或右键菜单）。
     /// 文件会保留 .html 后缀；重命名后同步已打开标签页的路径。
     /// </summary>
@@ -500,9 +574,9 @@ public partial class MainWindow : Window
 
         var newName = input.Trim();
         if (newName == oldFileName) return;
-        if (newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        if (!IsValidNewName(newName))
         {
-            _viewModel.StatusText = "❌ 名称包含非法字符";
+            _viewModel.StatusText = "❌ 名称包含非法字符（不能含 \\ / : * ? \" < > |，不能是 . 或 ..）";
             return;
         }
         if (!selected.IsDirectory && !newName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
@@ -850,9 +924,19 @@ public partial class MainWindow : Window
         if (tab != null) CloseTab(tab);
     }
 
-    private void CloseTab(EditorTab tab)
+    private async void CloseTab(EditorTab tab)
     {
-        if (!_viewModel.Editor.CloseTab(tab)) return; // 脏标签用户取消关闭
+        // 脏标签三选项：保存并关闭 / 不保存关闭 / 取消（保存需从 Monaco 取实时内容，异步）
+        if (tab.IsDirty)
+        {
+            var r = MessageBox.Show(
+                $"「{tab.Title}」尚未保存，关闭前要保存吗？\n\n「是」保存并关闭　「否」不保存关闭",
+                "WebForge", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+            if (r == MessageBoxResult.Cancel) return;
+            if (r == MessageBoxResult.Yes && !await _viewModel.SaveTabAsync(tab)) return;
+        }
+
+        _viewModel.Editor.CloseTab(tab);
         var active = _viewModel.Editor.ActiveTab;
         if (active != null && _webViewManager != null)
             _ = _webViewManager.SetEditorContent(active.Content);
@@ -970,9 +1054,10 @@ public partial class MainWindow : Window
 
     private void OnTabsReloaded()
     {
-        // Pull 后标签内容已从磁盘重载，把活动标签推回编辑器
+        // Pull 后标签内容已从磁盘重载，把活动标签推回编辑器。
+        // 活动标签有未保存修改时跳过推送，避免覆盖 Monaco 里最新几秒的输入。
         var active = _viewModel.Editor.ActiveTab;
-        if (active != null && _webViewManager != null)
+        if (active != null && !active.IsDirty && _webViewManager != null)
             _ = _webViewManager.SetEditorContent(active.Content);
     }
 
@@ -1057,8 +1142,29 @@ public partial class MainWindow : Window
 
     private void FileTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is VaultTreeNode node && !node.IsDirectory)
+        // 目录选中也要同步到 SelectedNode：右键菜单（新建/搜索范围）依赖它。
+        // SidebarViewModel 内部会拦截目录选中，不会误触发打开文件。
+        if (e.NewValue is VaultTreeNode node)
             _viewModel.Sidebar.SelectedNode = node;
+    }
+
+    /// <summary>
+    /// 右键先选中目标节点再打开菜单（WPF TreeView 右键默认不改变选中，
+    /// 否则“在此新建子文件夹/在文件夹中搜索”会作用到上一个选中的文件上）。
+    /// </summary>
+    private void FileTree_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var element = e.OriginalSource as DependencyObject;
+        while (element != null)
+        {
+            if (element is TreeViewItem tvi)
+            {
+                tvi.IsSelected = true;
+                tvi.Focus();
+                break;
+            }
+            element = VisualTreeHelper.GetParent(element);
+        }
     }
 
     /// <summary>
@@ -1422,15 +1528,30 @@ public partial class MainWindow : Window
                     if (_viewModel.Vault == null)
                         return new SavePageResponse { Success = false, Error = "尚未打开 Vault" };
 
-                    var scraper = new WebForge.Core.Services.ScraperService();
-                    var scrapeResult = await scraper.ScrapeAsync(req.SourceUrl ?? "");
+                    using var scraper = new WebForge.Core.Services.ScraperService();
+                    var html = req.Html;
+                    var title = req.Title;
 
-                    var html = string.IsNullOrWhiteSpace(req.Html) ? scrapeResult.Html : req.Html;
-                    var title = string.IsNullOrWhiteSpace(req.Title) ? scrapeResult.Title : req.Title;
+                    if (string.IsNullOrWhiteSpace(html))
+                    {
+                        // 扩展没发内容：桌面端从 URL 抓取
+                        var scrapeResult = await scraper.ScrapeAsync(req.SourceUrl ?? "");
+                        html = scrapeResult.Html;
+                        if (string.IsNullOrWhiteSpace(title)) title = scrapeResult.Title;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(req.SourceUrl) &&
+                             Uri.TryCreate(req.SourceUrl, UriKind.Absolute, out var baseUri))
+                    {
+                        // 扩展发来的 HTML：处理它打的资源内联标记
+                        // （data-webforge-inline 的 CSS、canvas 转 data URI 失败的外链图片），
+                        // 让扩展里的「内联 CSS」开关真正生效
+                        try { html = await scraper.InlineMarkedAsync(html, baseUri); }
+                        catch { /* 内联失败保留原样 */ }
+                    }
 
                     var meta = new WebForge.Core.Models.HtmlDocumentMeta
                     {
-                        Title = title,
+                        Title = string.IsNullOrWhiteSpace(title) ? "未命名页面" : title,
                         SourceUrl = req.SourceUrl,
                         Tags = req.Tags ?? [],
                         Description = req.Description ?? "",
