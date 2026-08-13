@@ -42,7 +42,26 @@ WebForge 是一个 Windows 桌面应用，用来收藏、编辑、预览 HTML �
 
 从 [Releases](../../releases) 页面下载 `WebForge.exe`，放到任意文件夹，双击运行。
 
-> ⚠️ Windows 10 需安装 [WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703)。Win11 已内置。
+> ⚠️ Windows 10 需安装 [WebView2 Runtime](https://go.microsoft.com/fwlink/?LinkId=2124703)。Win11 已内置。
+
+### 安装到开始菜单（可选，免管理员权限）
+
+便携版双击即用；想让它像常规软件一样出现在开始菜单：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+脚本会完成四件事（全部写在当前用户名下，不需要管理员）：
+
+1. 把 exe 复制到 `%LOCALAPPDATA%\Programs\WebForge\`（固定安装位置）
+2. 创建开始菜单快捷方式 —— 按 Win 键搜 “WebForge” 即见，可固定到任务栏
+3. 注册 App Paths —— Win+R 输入 `webforge` 直接启动
+4. 写入卸载条目 —— 「设置 → 应用 → 已安装的应用」里可一键卸载
+
+- **更新**：每次发布新版本后重跑一遍 install.ps1 即可覆盖安装
+- **卸载**：设置 → 应用 → WebForge → 卸载，或运行 `scripts\uninstall.ps1`
+- 卸载只删程序本体，**不会碰你的 Vault 收藏文件夹**
 
 ### 编译
 
