@@ -90,10 +90,12 @@ public class MainViewModel : ViewModelBaseWithCommands
     public RelayCommand ToggleTerminalCommand { get; }
     public RelayCommand RenameNodeCommand { get; }
     public RelayCommand CloseActiveTabCommand { get; }
+    public RelayCommand OpenExternalCommand { get; }
 
     // 事件：View 层处理（需要弹窗/操作 TreeView）
     public event Action? OnRenameRequested;
     public event Action? OnCloseActiveTabRequested;
+    public event Action? OnOpenExternalRequested;
 
     public MainViewModel()
     {
@@ -109,6 +111,9 @@ public class MainViewModel : ViewModelBaseWithCommands
         ToggleTerminalCommand = CreateCommand(ToggleTerminal);
         RenameNodeCommand = CreateCommand(() => OnRenameRequested?.Invoke(), () => _vault != null);
         CloseActiveTabCommand = CreateCommand(() => OnCloseActiveTabRequested?.Invoke(), () => Editor.ActiveTab != null);
+        OpenExternalCommand = CreateCommand(
+            () => OnOpenExternalRequested?.Invoke(),
+            () => _vault != null && Editor.ActiveTab != null);
     }
 
     // ═══════ Vault 操作 ═══════
@@ -261,15 +266,11 @@ public class MainViewModel : ViewModelBaseWithCommands
         if (_vault == null) return false;
         try
         {
-            var html = tab.Content;
-            if (ReferenceEquals(tab, Editor.ActiveTab))
-            {
-                var fresh = await GetFreshEditorContentAsync();
-                if (fresh != null) html = fresh;
-            }
-
-            // 编辑器尚未就绪时不能静默失败：给出明确提示
-            if (string.IsNullOrEmpty(html))
+            // 取不到内容（null）才说明编辑器不可用。空字符串是合法的——
+            // 用户把文件清空就是要保存空文件，早前用 IsNullOrEmpty 判断
+            // 会把"清空后保存"误报成"编辑器未就绪"并拒绝写盘。
+            var html = await ResolveContentForSaveAsync(tab);
+            if (html == null)
             {
                 StatusText = "⚠️ 编辑器尚未就绪，保存失败";
                 return false;
@@ -293,6 +294,21 @@ public class MainViewModel : ViewModelBaseWithCommands
         }
     }
 
+    /// <summary>
+    /// 解析待保存内容：活动标签优先从 Monaco 实时取，之后逐级回退。
+    /// 返回 null 表示内容拿不到（编辑器未就绪），调用方应放弃保存而不是写盘。
+    /// </summary>
+    private async Task<string?> ResolveContentForSaveAsync(EditorTab tab)
+    {
+        if (ReferenceEquals(tab, Editor.ActiveTab))
+        {
+            var fresh = await GetFreshEditorContentAsync();
+            if (fresh != null) return fresh;
+        }
+        // 非活动标签：只有 tab.Content 是可信来源
+        return tab.Content;
+    }
+
     private async Task<string?> GetFreshEditorContentAsync()
     {
         if (EditorContentProvider != null)
@@ -300,9 +316,10 @@ public class MainViewModel : ViewModelBaseWithCommands
             var fresh = await EditorContentProvider();
             if (fresh != null) return fresh;
         }
-        // JS 端程序性 setContent 会抑制 contentChanged，缓存可能为空：回退到标签页内容
-        var current = Editor.GetCurrentContent();
-        return string.IsNullOrEmpty(current) ? Editor.ActiveTab?.Content : current;
+        // Monaco 取不到（未就绪/已崩溃）。此时不能回退到编辑器里缓存的
+        // "上次收到的内容"——那个值切标签时不刷新，仍是上一个标签的正文，
+        // 用它保存会把 A 文件的内容写进 B 文件。tab.Content 才是权威值。
+        return Editor.ActiveTab?.Content;
     }
 
     public void DeleteFile()
@@ -504,12 +521,40 @@ public class MainViewModel : ViewModelBaseWithCommands
         if (result.Success)
         {
             SyncStatus = "✅ 已同步";
+            ConfirmInsecureTlsIfSuggested(result);
         }
         else
         {
             SyncStatus = "❌ Push 失败";
             MessageBox.Show(result.Message, "WebForge — Push 失败",
                 MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>
+    /// 网络操作因本机代理放宽了证书校验时，问用户是否永久放行。
+    /// 不弹窗会让用户以为一切正常，长期处在"Token 对代理可见"的状态而不自知。
+    /// </summary>
+    private void ConfirmInsecureTlsIfSuggested(SyncResult result)
+    {
+        var host = result.InsecureTlsSuggestion;
+        if (_git == null || string.IsNullOrEmpty(host)) return;
+        if (_git.InsecureTlsHosts.Any(h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var r = MessageBox.Show(
+            $"检测到本机运行了 HTTPS 中间人代理（SteamTools / Clash / Fiddler 等），\n" +
+            $"导致 {host} 的证书吊销检查无法完成，本次已临时放宽校验才成功。\n\n" +
+            "是否永久允许对 " + host + " 放宽证书校验？\n\n" +
+            "• 「是」= 以后不再询问（该主机的证书链不再校验，代理可截获你的 GitHub Token）\n" +
+            "• 「否」= 只本次放宽，下次还会再问",
+            "WebForge — TLS 校验",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning);
+
+        if (r == MessageBoxResult.Yes)
+        {
+            _git.SetInsecureTlsHosts([.. _git.InsecureTlsHosts, host]);
+            StatusText = $"已永久放宽 {host} 的证书校验（可在 Git 配置中取消）";
         }
     }
 
@@ -525,6 +570,7 @@ public class MainViewModel : ViewModelBaseWithCommands
         if (result.Success)
         {
             SyncStatus = "✅ 已拉取";
+            ConfirmInsecureTlsIfSuggested(result);
             RefreshFileTree();
             // 远端更新可能影响已打开的标签页：从磁盘重载（跳过有未保存修改的）
             if (_vault != null) Editor.ReloadFromDisk(_vault);

@@ -1,5 +1,6 @@
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Web.WebView2.Core;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -79,6 +80,12 @@ public class WebViewManager : IDisposable
         webView.CoreWebView2.Settings.IsScriptEnabled = true;
         webView.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
 
+        // 预览里的链接/target=_blank 一律拦下来交给系统浏览器。
+        // 不拦的话，点一下链接整个预览就被导航走（变回裸 HTML 或外部页面），
+        // 预览状态丢失且用户不知道发生了什么。
+        webView.CoreWebView2.NavigationStarting += OnPreviewNavigationStarting;
+        webView.CoreWebView2.NewWindowRequested += OnPreviewNewWindowRequested;
+
         // 虚拟主机映射：预览内容写临时文件后从这里加载，无大小限制
         try
         {
@@ -129,7 +136,7 @@ public class WebViewManager : IDisposable
                         parts.push(e.key.toLowerCase());
                         var combo = parts.join('+');
                         var forward = ['f5','ctrl+o','ctrl+n','ctrl+s','ctrl+shift+p','ctrl+shift+l',
-                                       'ctrl+shift+c','ctrl+shift+h','ctrl+w','ctrl+`'];
+                                       'ctrl+shift+c','ctrl+shift+h','ctrl+shift+b','ctrl+w','ctrl+`'];
                         if(forward.indexOf(combo) >= 0){
                             e.preventDefault();
                             e.stopPropagation();
@@ -259,15 +266,21 @@ public class WebViewManager : IDisposable
             // 写完只做最新版本的导航（旧任务直接作废，防止乱序覆盖）
             _ = Task.Run(() =>
             {
+                // 文件名按版本区分，而不是永远写 preview.html：
+                // 共用同一个路径时，WebView2 可能正持有该文件的读句柄，
+                // File.WriteAllText 抛 IOException 被 catch 吞掉 → 预览静默停止刷新。
+                var fileName = $"preview-{version}.html";
                 try
                 {
-                    File.WriteAllText(Path.Combine(dir, "preview.html"), html,
+                    File.WriteAllText(Path.Combine(dir, fileName), html,
                         new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
                 }
                 catch
                 {
                     return;
                 }
+                CleanupOldPreviewFiles(dir, fileName);
+
                 if (version != _previewVersion) return; // 已有更新内容，放弃过期导航
 
                 void NavigatePreview()
@@ -275,7 +288,7 @@ public class WebViewManager : IDisposable
                     if (version != _previewVersion || !_previewReady || _previewWebView == null) return;
                     try
                     {
-                        _previewWebView.CoreWebView2.Navigate($"https://{PreviewHost}/preview.html?v={version}");
+                        _previewWebView.CoreWebView2.Navigate($"https://{PreviewHost}/{fileName}");
                     }
                     catch { }
                 }
@@ -451,7 +464,7 @@ public class WebViewManager : IDisposable
                 parts.push(e.key.toLowerCase());
                 var combo = parts.join('+');
                 var forward = ['f5', 'ctrl+o', 'ctrl+n', 'ctrl+shift+p', 'ctrl+shift+l',
-                               'ctrl+shift+c', 'ctrl+shift+h', 'ctrl+w', 'ctrl+`'];
+                                'ctrl+shift+c', 'ctrl+shift+h', 'ctrl+shift+b', 'ctrl+w', 'ctrl+`'];
                 if (forward.indexOf(combo) >= 0) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -470,6 +483,93 @@ public class WebViewManager : IDisposable
     private static string EscapeForJs(string s)
     {
         return "`" + s.Replace("\\", "\\\\").Replace("`", "\\`").Replace("$", "\\$") + "`";
+    }
+
+    // ═══════ 预览链接拦截 ═══════
+
+    /// <summary>是预览自身加载的地址（含虚拟主机临时文件），放行。</summary>
+    private bool IsInternalPreviewUri(string uri)
+        => uri.StartsWith($"https://{PreviewHost}/", StringComparison.OrdinalIgnoreCase)
+           || uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+
+    private void OnPreviewNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (IsInternalPreviewUri(e.Uri)) return;
+        e.Cancel = true;
+        OpenExternally(e.Uri);
+    }
+
+    private void OnPreviewNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        // target="_blank" / window.open：不给它新建窗口，交给系统浏览器
+        e.Handled = true;
+        if (!string.IsNullOrEmpty(e.Uri)) OpenExternally(e.Uri);
+    }
+
+    /// <summary>
+    /// 用系统默认程序打开。vault.local 是虚拟主机名，浏览器认不出来，
+    /// 先还原成真实本地路径再交给 Shell。
+    /// </summary>
+    private void OpenExternally(string uri)
+    {
+        try
+        {
+            if (uri.StartsWith($"https://{PreviewAssetRewriter.VaultHost}/", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(_mappedVaultRoot))
+            {
+                var rel = Uri.UnescapeDataString(new Uri(uri).AbsolutePath.TrimStart('/'))
+                    .Replace('/', Path.DirectorySeparatorChar);
+                if (rel.Length > 0) LaunchFile(Path.Combine(_mappedVaultRoot, rel));
+                return;
+            }
+            if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                LaunchFile(uri);
+            // 其余（javascript:、data:、file:）一概不放行
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 用系统默认浏览器打开当前标签对应的本地 HTML 文件（README 承诺的功能）。
+    /// </summary>
+    public bool OpenActiveFileExternally(string? vaultRoot, string? relativePath)
+    {
+        if (string.IsNullOrEmpty(vaultRoot) || string.IsNullOrEmpty(relativePath)) return false;
+        try
+        {
+            var full = Path.GetFullPath(Path.Combine(
+                vaultRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            // 不允许跳出 Vault
+            var root = Path.GetFullPath(vaultRoot);
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!File.Exists(full)) return false;
+            LaunchFile(full);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void LaunchFile(string target)
+        => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+
+    /// <summary>删除除当前版本外的旧预览文件（被 WebView 占用的删不掉，下次再清）。</summary>
+    private static void CleanupOldPreviewFiles(string dir, string keepFileName)
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir, "preview-*.html"))
+            {
+                if (string.Equals(Path.GetFileName(f), keepFileName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try { File.Delete(f); } catch { }
+            }
+        }
+        catch { }
     }
 
     /// <summary>
@@ -499,6 +599,15 @@ public class WebViewManager : IDisposable
 
     public void Dispose()
     {
+        if (_previewWebView != null)
+        {
+            try
+            {
+                _previewWebView.CoreWebView2.NavigationStarting -= OnPreviewNavigationStarting;
+                _previewWebView.CoreWebView2.NewWindowRequested -= OnPreviewNewWindowRequested;
+            }
+            catch { }
+        }
         _editorWebView?.Dispose();
         _previewWebView?.Dispose();
         // 顺手清掉自己的预览临时目录，避免在 %TEMP% 里堆积

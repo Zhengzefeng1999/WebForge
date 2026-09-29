@@ -45,6 +45,8 @@ public partial class MainWindow : Window
             if (e.PropertyName == nameof(TerminalViewModel.IsVisible))
                 Dispatcher.Invoke(UpdateTerminalVisibility);
         };
+        // 终端输出变化 → 增量渲染（原来靠 100ms 轮询，且 OutputChanged 无人订阅）
+        _viewModel.Terminal.OutputChanged += OnTerminalOutputChanged;
 
         _viewModel.PropertyChanged += (s, e) =>
         {
@@ -58,6 +60,7 @@ public partial class MainWindow : Window
         _viewModel.OnConflictsDetected += ShowConflictDialog;
         _viewModel.OnRenameRequested += () => Dispatcher.Invoke(RenameSelectedNode);
         _viewModel.OnCloseActiveTabRequested += () => Dispatcher.Invoke(CloseActiveTab);
+        _viewModel.OnOpenExternalRequested += OpenActiveFileExternally;
 
         // 保存时从 Monaco 实时取内容（避免防抖延迟丢字）
         _viewModel.EditorContentProvider = async () =>
@@ -445,6 +448,13 @@ public partial class MainWindow : Window
                 : parent + "/" + folderName;
 
             var fullPath = _viewModel.Vault.GetFullPath(relativePath);
+            // CreateDirectory 对已存在的目录是静默 no-op，不拦的话会谎报"已创建"
+            if (Directory.Exists(fullPath))
+            {
+                _viewModel.StatusText = $"❌ 已存在同名文件夹: {relativePath}";
+                return;
+            }
+
             Directory.CreateDirectory(fullPath);
             var expanded = GetExpandedPaths();
             _viewModel.RefreshFileTree();
@@ -484,12 +494,30 @@ public partial class MainWindow : Window
             ? fileName
             : parent + "/" + fileName;
 
-        var template = WebForge.Core.Services.TemplateService.GetDefaultTemplate(
-            Path.GetFileNameWithoutExtension(fileName));
-        var meta = WebForge.Core.Models.HtmlDocumentMeta.CreateDefault(
-            Path.GetFileNameWithoutExtension(fileName));
+        // CreateHtml 底层是 File.Move(overwrite: true)，同名会被直接覆盖。
+        // 输入的名字撞上已有文件时必须拦下来让用户改名，否则磁盘上的内容
+        // 没了，而已打开的标签还握着旧副本，用户全程毫无察觉。
+        if (_viewModel.Vault.FileExists(relativePath))
+        {
+            _viewModel.StatusText = $"❌ 已存在同名文件: {relativePath}（请换一个名称）";
+            return;
+        }
 
-        _viewModel.Vault.CreateHtml(relativePath, template, meta);
+        try
+        {
+            var template = WebForge.Core.Services.TemplateService.GetDefaultTemplate(
+                Path.GetFileNameWithoutExtension(fileName));
+            var meta = WebForge.Core.Models.HtmlDocumentMeta.CreateDefault(
+                Path.GetFileNameWithoutExtension(fileName));
+
+            _viewModel.Vault.CreateHtml(relativePath, template, meta);
+        }
+        catch (Exception ex)
+        {
+            _viewModel.StatusText = $"❌ 创建失败: {ex.Message}";
+            return;
+        }
+
         var expanded2 = GetExpandedPaths();
         _viewModel.RefreshFileTree();
         RestoreExpandedPaths(expanded2);
@@ -614,55 +642,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DeleteSelected()
-    {
-        if (_viewModel.Vault == null) return;
+    /// <summary>
+    /// 右键删除。真正的实现在 MainViewModel.DeleteFile（Delete 键走的是同一个命令）。
+    /// 这里此前有一份几乎相同的拷贝，两份逻辑已经开始漂移（这份多调了
+    /// UpdateFileTreeVisibility，那份没有）。现在只保留一份。
+    /// 空状态提示不用在这里补：RefreshFileTree → Sidebar.LoadFiles 会触发
+    /// FileTreeUpdated，本类在构造时已订阅它并调用 UpdateFileTreeVisibility。
+    /// </summary>
+    private void DeleteSelected() => _viewModel.DeleteFile();
 
-        var selected = _viewModel.Sidebar.SelectedNode;
-        if (selected == null)
-        {
-            _viewModel.StatusText = "请先选中要删除的文件或文件夹";
-            return;
-        }
-
-        var targetName = selected.Name;
-        var confirmMsg = selected.IsDirectory
-            ? $"确定要删除文件夹「{targetName}」及其所有内容吗？\n此操作不可撤销！"
-            : $"确定要删除「{targetName}」吗？";
-
-        var result = MessageBox.Show(confirmMsg, "WebForge — 确认删除",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning);
-
-        if (result != MessageBoxResult.Yes) return;
-
-        try
-        {
-            var fullPath = _viewModel.Vault.GetFullPath(selected.RelativePath);
-
-            if (selected.IsDirectory)
-            {
-                Directory.Delete(fullPath, true);
-            }
-            else
-            {
-                File.Delete(fullPath);
-            }
-
-            // 只关闭被删路径下的标签页，而不是清空全部标签（Editor.Clear 会误伤无关标签）
-            _viewModel.Editor.CloseTabsUnderPath(selected.RelativePath);
-            var expanded3 = GetExpandedPaths();
-            _viewModel.RefreshFileTree();
-            RestoreExpandedPaths(expanded3);
-            UpdateFileTreeVisibility();
-            _viewModel.Git?.MarkDirty();
-            _viewModel.StatusText = $"🗑️ 已删除: {targetName}";
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"删除失败: {ex.Message}", "WebForge", 
-                MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
 
     // ═══════ 侧边栏内部拖拽（移动文件到文件夹） ═══════
 
@@ -979,6 +967,26 @@ public partial class MainWindow : Window
         await _viewModel.ScrapeUrlAsync(url);
     }
 
+    // ═══════ 在外部浏览器打开 ═══════
+
+    /// <summary>
+    /// 用系统默认浏览器打开当前标签对应的 .html 文件。
+    /// 预览里的链接被拦截后也走 WebViewManager 里的同一条路径。
+    /// </summary>
+    private void OpenActiveFileExternally()
+    {
+        var tab = _viewModel.Editor.ActiveTab;
+        var vault = _viewModel.Vault;
+        if (_webViewManager == null || tab == null || vault == null) return;
+
+        if (!_webViewManager.OpenActiveFileExternally(vault.VaultPath, tab.FilePath))
+            _viewModel.StatusText = $"❌ 无法打开: {tab.FilePath}（文件可能已被移动或删除）";
+        else
+            _viewModel.StatusText = $"🌐 已在默认浏览器中打开: {tab.Title}";
+    }
+
+    private void BtnOpenExternal_Click(object sender, RoutedEventArgs e) => OpenActiveFileExternally();
+
     // ═══════ 视图模式 ═══════
 
     /// <summary>
@@ -1287,49 +1295,68 @@ public partial class MainWindow : Window
         if (visible)
         {
             TerminalInput.Focus();
-            // 开始渲染终端输出（generation 令牌保证同时只有一个渲染循环，
-            // 快速开关终端时旧循环自动退出，避免输出重复追加）
-            var gen = ++_terminalRenderGen;
-            _ = RenderTerminalOutputAsync(gen);
+            // 首次展开时把已有输出一次性灌进 RichTextBox
+            SyncTerminalOutput(fullRebuild: true);
         }
     }
 
-    private int _terminalRenderGen;
+    // 已渲染到 RichTextBox 的段数
+    private int _terminalRendered;
+    // 与 TerminalViewModel.Segments 的 5000 条上限保持一致
+    private const int TerminalMaxBlocks = 5000;
 
-    private async Task RenderTerminalOutputAsync(int gen)
+    /// <summary>
+    /// 把 Segments 里尚未渲染的部分追加到 RichTextBox。
+    ///
+    /// 两个必须处理的点：
+    /// 1) TerminalViewModel 会用 RemoveAt(0) 把 Segments 裁剪到 5000 条以内，
+    ///    裁剪后所有下标都左移。若仍按"从 lastCount 往后追加"的增量方式渲染，
+    ///    就一定会漏行或重复行 —— 所以检测到数量变小时改为整体重建。
+    /// 2) RichTextBox.Document.Blocks 只增不减，长时间开会话会持续吃内存、
+    ///    排版越来越慢。这里同步做上限裁剪。
+    ///
+    /// 早期版本靠 100ms 轮询 Segments.Count 来发现变化；TerminalViewModel 本来
+    /// 就发了 OutputChanged 事件却没人订阅，这里改为事件驱动。
+    /// </summary>
+    private void OnTerminalOutputChanged()
     {
-        // 订阅输出变化，动态渲染到 RichTextBox
-        var lastCount = 0;
-        while (_viewModel.Terminal.IsVisible && gen == _terminalRenderGen)
+        if (!_viewModel.Terminal.IsVisible) return;
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(SyncTerminalOutput); return; }
+        SyncTerminalOutput(fullRebuild: false);
+    }
+
+    private void SyncTerminalOutput(bool fullRebuild = false)
+    {
+        var segments = _viewModel.Terminal.Segments;
+
+        if (fullRebuild || segments.Count < _terminalRendered)
         {
-            var segments = _viewModel.Terminal.Segments;
-            if (segments.Count != lastCount)
-            {
-                await Dispatcher.InvokeAsync(() =>
-                {
-                    var doc = TerminalOutputBox.Document;
-                    for (int i = lastCount; i < segments.Count; i++)
-                    {
-                        var seg = segments[i];
-                        var run = new System.Windows.Documents.Run(seg.Text)
-                        {
-                            Foreground = seg.Foreground ??
-                                (SolidColorBrush)FindResource("TextBrush"),
-                            FontWeight = seg.IsBold ? FontWeights.Bold : FontWeights.Normal,
-                        };
-                        var para = new System.Windows.Documents.Paragraph(run)
-                        {
-                            Margin = new Thickness(0),
-                            LineHeight = 1,
-                        };
-                        doc.Blocks.Add(para);
-                    }
-                    lastCount = segments.Count;
-                    TerminalOutputBox.ScrollToEnd();
-                });
-            }
-            await Task.Delay(100);
+            TerminalOutputBox.Document.Blocks.Clear();
+            _terminalRendered = 0;
         }
+
+        var doc = TerminalOutputBox.Document;
+        for (int i = _terminalRendered; i < segments.Count; i++)
+        {
+            var seg = segments[i];
+            var run = new System.Windows.Documents.Run(seg.Text)
+            {
+                Foreground = seg.Foreground ?? (SolidColorBrush)FindResource("TextBrush"),
+                FontWeight = seg.IsBold ? FontWeights.Bold : FontWeights.Normal,
+            };
+            doc.Blocks.Add(new System.Windows.Documents.Paragraph(run)
+            {
+                Margin = new Thickness(0),
+                LineHeight = 1,
+            });
+        }
+        _terminalRendered = segments.Count;
+
+        // 保持 Block 数不超上限（与 Segments 的裁剪上限一致）
+        while (doc.Blocks.Count > TerminalMaxBlocks)
+            doc.Blocks.Remove(doc.Blocks.FirstBlock);
+
+        if (doc.Blocks.Count > 0) TerminalOutputBox.ScrollToEnd();
     }
 
     private void ScrollTerminalToEnd()
@@ -1475,6 +1502,7 @@ public partial class MainWindow : Window
             "ctrl+shift+l" => _viewModel.PullCommand,
             "ctrl+shift+c" => _viewModel.CommitCommand,
             "ctrl+shift+h" => _viewModel.ShowLogCommand,
+            "ctrl+shift+b" => _viewModel.OpenExternalCommand,
             "ctrl+w" => _viewModel.CloseActiveTabCommand,
             "ctrl+`" => _viewModel.ToggleTerminalCommand,
             _ => null,

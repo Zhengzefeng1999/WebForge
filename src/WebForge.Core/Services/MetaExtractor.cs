@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using WebForge.Core.Models;
 
@@ -13,12 +14,19 @@ namespace WebForge.Core.Services;
 /// </summary>
 public static partial class MetaExtractor
 {
+    /// <summary>UTF-8 BOM 字符。显式转义，别在源码里放肉眼看不见的字面量。</summary>
+    private const string Bom = "﻿";
+
     // 匹配 <!--webforge ... --> 注释块（多行，非贪婪）
     [GeneratedRegex(@"<!--webforge\s*\n(?<json>[\s\S]*?)\s*-->", RegexOptions.Multiline)]
     private static partial Regex MetaBlockRegex();
 
     // 匹配文件开头的元数据注释块（必须在 DOCTYPE/<html 之前，允许前面有 BOM/空白）
-    [GeneratedRegex(@"^[\uFEFF\s]*<!--webforge\s*\n(?<json>[\s\S]*?)\s*-->", RegexOptions.Multiline)]
+    // 开头的 <? 是为了兼容历史坏格式：旧版 Embed 用了区域敏感的 StartsWith("\uFEFF")，
+    // 而 U+FEFF 在 ICU 排序里是"完全可忽略字符"，于是任何 HTML 都被误判为带 BOM，
+    // 元数据块被插到第 1 个字符之后，写成 `<<!--webforge ... -->html>...`。
+    // 读侧容忍它，写侧会顺手改回正确格式（见 Embed）。
+    [GeneratedRegex(@"^[\uFEFF\s]*<?<!--webforge\s*\n(?<json>[\s\S]*?)\s*-->", RegexOptions.Multiline)]
     private static partial Regex LeadingMetaBlockRegex();
 
     /// <summary>
@@ -60,7 +68,10 @@ public static partial class MetaExtractor
 
         // 没有现成元数据 — 插入到最前面（BOM 之后、任何 < 之前）
         var insertPos = 0;
-        if (html.StartsWith("\uFEFF"))
+        // 必须用 Ordinal：默认的区域比较会把 U+FEFF 当作"完全可忽略字符"，
+        // 于是 "<html>..." 也被判定为以 BOM 开头，元数据被插到第 1 个字符之后，
+        // 产出 `<<!--webforge ... -->html>` 这种坏 HTML（读侧再也认不出元数据）。
+        if (html.StartsWith(Bom, StringComparison.Ordinal))
             insertPos = 1;
 
         return html.Insert(insertPos, metaBlock + "\n");
@@ -108,8 +119,16 @@ public static partial class MetaExtractor
                 Tags = root.TryGet("tags", out var tags) 
                     ? tags.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList()
                     : [],
-                Created = root.TryGet("created", out var c) && DateTime.TryParse(c.GetString(), out var cd) ? cd : DateTime.UtcNow,
-                Modified = root.TryGet("modified", out var m) && DateTime.TryParse(m.GetString(), out var md) ? md : DateTime.UtcNow,
+                // 用 RoundtripKind：否则 "...Z" 结尾的时间会被解析成 Kind=Local，
+                // 重新序列化时变成 "+08:00"，Vault 换个时区/换台机器 created 就会整体偏移。
+                Created = root.TryGet("created", out var c)
+                    && DateTime.TryParse(c.GetString(), CultureInfo.InvariantCulture,
+                                         DateTimeStyles.RoundtripKind, out var cd) ? cd
+                    : DateTime.UtcNow,
+                Modified = root.TryGet("modified", out var m)
+                    && DateTime.TryParse(m.GetString(), CultureInfo.InvariantCulture,
+                                         DateTimeStyles.RoundtripKind, out var md) ? md
+                    : DateTime.UtcNow,
                 Pinned = root.TryGet("pinned", out var p) && p.GetBoolean(),
                 Description = root.TryGet("description", out var d) ? d.GetString() : null,
             };

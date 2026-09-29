@@ -23,6 +23,8 @@ public partial class GitConfigWindow : Window
         TxtBranch.Text = string.IsNullOrWhiteSpace(sync.Branch) ? "main" : sync.Branch;
         ChkAutoCommit.IsChecked = sync.AutoCommit;
         ChkAutoPull.IsChecked = sync.AutoPull;
+        // 已在配置里放宽过的主机（github.com）→ 默认勾选
+        ChkInsecureTls.IsChecked = _mainVm.Git?.HasInsecureTlsHosts == true;
     }
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -79,6 +81,10 @@ public partial class GitConfigWindow : Window
 
             if (_mainVm.Git != null)
             {
+                // TLS 策略：默认严格校验；仅在用户显式勾选时对 github.com 放宽
+                _mainVm.Git.SetInsecureTlsHosts(ChkInsecureTls.IsChecked == true
+                    ? new List<string> { "github.com" } : []);
+
                 var result = await _mainVm.Git.InitializeAsync(url, token, branch);
                 if (result.Success)
                 {

@@ -50,7 +50,10 @@ public class TerminalViewModel : ViewModelBase
         set
         {
             if (SetProperty(ref _workingDirectory, value) && _process != null && !_process.HasExited)
-                RunCommand($"cd /d \"{value}\"");
+                // cmd 用 cd /d，PowerShell 不认 /d，必须分开给
+                RunCommand(_isPowerShell
+                    ? $"Set-Location -LiteralPath '{value}'"
+                    : $"cd /d \"{value}\"");
         }
     }
 
@@ -149,8 +152,14 @@ public class TerminalViewModel : ViewModelBase
 
     public void Clear()
     {
-        _dispatcher.Invoke(() => Segments.Clear());
-        try { _process?.StandardInput.WriteLine("cls"); }
+        _dispatcher.Invoke(() =>
+        {
+            Segments.Clear();
+            // 也要通知视图：视图是靠"数量变少"来判定需要清空 RichTextBox 的，
+            // 不发事件的话面板会一直显示旧内容直到下一条输出
+            OutputChanged?.Invoke();
+        });
+        try { _process?.StandardInput.WriteLine(_isPowerShell ? "Clear-Host" : "cls"); }
         catch { }
     }
 
@@ -199,7 +208,9 @@ public class TerminalViewModel : ViewModelBase
             Process.Start(new ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                Arguments = $"/k \"cd /d {dir} && {command}\"",
+                // 目录必须加引号：C:\Users\John Smith\Vault 这种带空格的路径
+                // 不加引号会在这里断掉，后面的命令根本执行不到
+                Arguments = $"/k \"cd /d \"\"{dir}\"\" && {command}\"",
                 WorkingDirectory = dir,
                 UseShellExecute = true,
             });

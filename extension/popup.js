@@ -4,6 +4,7 @@
 
 const API_BASE_PORTS = Array.from({ length: 11 }, (_, i) => 18522 + i); // 与桌面端端口自动递增策略匹配
 let apiPort = null;
+let apiToken = null;
 let currentTab = null;
 
 // DOM 元素
@@ -47,11 +48,15 @@ async function discoverApiPort() {
         try {
             const res = await fetch(`http://localhost:${port}/api/ping`, {
                 method: 'GET',
+                cache: 'no-store',
                 signal: AbortSignal.timeout(2000),
             });
             if (res.ok) {
                 const data = await res.json();
+                // 桌面端每次启动都会生成新令牌，旧的必须丢弃
+                if (!data.token) continue;
                 apiPort = port;
+                apiToken = data.token;
                 setStatus('connected', `✅ 已连接 WebForge (端口 ${port})`);
                 updateModeIndicator(true);
                 return;
@@ -127,7 +132,7 @@ function renderTags() {
 // ═══════ 保存 ═══════
 
 async function onSave() {
-    if (!apiPort) {
+    if (!apiPort || !apiToken) {
         setStatus('error', '未连接到 WebForge');
         return;
     }
@@ -158,7 +163,10 @@ async function onSave() {
 
         const response = await fetch(`http://localhost:${apiPort}/api/save-page`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'X-WebForge-Token': apiToken,   // 桌面端本次会话的 API 令牌
+            },
             body: JSON.stringify({
                 title,
                 html,

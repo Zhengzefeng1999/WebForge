@@ -28,6 +28,7 @@ WebForge 是一个 Windows 桌面应用，用来收藏、编辑、预览 HTML �
 | 🧩 浏览器扩展 | Chrome/Edge 一键保存当前页面 |
 | 🎨 八套主题 | 极光/森林/深海/暮光暗色 + 莫兰迪浅米/灰绿/暗灰/灰蓝，运行时切换，自动持久化 |
 | 🔍 全文搜索 | 搜索 HTML 正文内容，显示匹配片段，右键文件夹限定范围 |
+| 🌐 浏览器打开 | 一键用系统默认浏览器打开当前页面；预览里的链接也自动交给浏览器 |
 | 📑 多标签页 | 同时打开多个文件，中键 / `Ctrl+W` 关闭 |
 | ⌨️ 全局快捷键 | 焦点在编辑器/预览内也生效（WebView 内按键转发） |
 | 🪟 窗口记忆 | 窗口尺寸/位置/视图模式/侧栏宽度自动记住 |
@@ -101,6 +102,7 @@ dotnet publish src/WebForge.App -c Release -r win-x64 --self-contained true -o p
 | 查看历史 | `Ctrl+Shift+H` 或工具栏「📜 历史」 |
 | 切换主题 | 工具栏「🎨 主题」循环切换 |
 | 切换终端 | 工具栏「>_ 终端」或 `Ctrl+\`` |
+| 在浏览器打开 | 工具栏「🌐 浏览器」或 `Ctrl+Shift+B`（系统默认浏览器） |
 | 切换视图 | 点「源码」或「预览」循环切换 |
 
 > ⌨️ 以上快捷键在编辑器/预览获得焦点时同样生效（经 WebView 内部转发）。
@@ -184,6 +186,24 @@ WebForge/
 | 加密 | Windows DPAPI (Token 存储) |
 
 ## 📜 更新日志
+### v2.2.5 — 安全加固与预览稳定性修复
+
+- 🔒 安全：本地 API 增加会话令牌与来源校验。服务只监听 loopback，但本机其它进程、以及浏览器里打开的任意网页都能向 `localhost` 发请求；此前 `/api/save-page` 完全无鉴权，一个网页用 HTML 表单或简单跨站请求就能静默往 Vault 里写文件。现在写接口必须携带本次启动生成的随机令牌（`X-WebForge-Token` 头或 `?token=`），且 `Origin` 必须是浏览器扩展（`chrome-extension://` / `moz-extension://`）
+- 🔒 安全：删除 Git 同步中三处 `CertificateCheck => true`。这等于关闭 TLS 证书校验，任何能劫持网络的中间人都能直接收走 GitHub PAT。libgit2sharp 的默认校验本来就是正确行为
+- 🐛 修复：把文件内容清空后保存会报「编辑器尚未就绪」并拒绝写盘（用 `IsNullOrEmpty` 判断，把合法的空文件一起拦了）
+- 🐛 修复：Monaco 取不到内容时保存会回退到编辑器缓存，而该缓存切标签时并不刷新 —— 可能把上一个标签的正文写进当前文件
+- 🐛 修复：预览中的链接与 `target="_blank"` 会把整个预览导航走。现一律拦截并交给系统浏览器打开（`vault.local` 自动还原为真实本地路径）
+- 🐛 修复：预览写临时文件时若文件被 WebView2 占用会静默停止刷新（改为按版本写不同文件名）
+- 🐛 修复：新建 HTML 文件时若与已有文件同名会被静默覆盖（底层 `File.Move(overwrite:true)`），现提示重名；新建文件夹同理
+- ✨ 新增：工具栏「🌐 浏览器」/ `Ctrl+Shift+B`，用系统默认浏览器打开当前页面
+- 🧩 扩展升级：`background.js` / `popup.js` 从 `/api/ping` 取回令牌并随写请求携带；`/api/ping` 强制 `no-store`，避免 Chromium 缓存上一次运行的旧令牌
+
+- 🐛 修复：`MetaExtractor.Embed` 用的是**区域比较**的 `StartsWith("\uFEFF")`，而 U+FEFF 在 ICU 排序里是「完全可忽略字符」，于是**任何** HTML 都被判定为带 BOM，元数据块被插到第 2 个字符之后，写成 `<<!--webforge ... -->html>` —— 该文件的标题/标签/置顶从此全部读不出来。已改用 `StringComparison.Ordinal`，读侧同时容忍旧坏格式并在下次保存时自动修复
+- 🐛 修复：Git TLS 校验改为「默认严格 + 主机白名单 + 失败自动回退询问」。原代码 `CertificateCheck => true` 看着像疏忽，实则是为兼容 SteamTools 一类 HTTPS 中间人代理（证书链能过、吊销检查过不了）而不得不写死。现默认严格校验；遇到吊销类失败会临时放宽该主机重试一次并询问是否永久放行，其它主机不受影响
+- 🔒 安全：`.webforge/` 整目录加入 Vault 的 .gitignore，且 `git add *` 之后强制把该目录移出索引（不依赖 .gitignore，`.gitignore` 缺失也不会泄露）。此前 `.webforge/config.json` 与加密凭据会被自动提交带进远程仓库
+- ⚡ 全文搜索提速约 2.7 倍：并行读盘 + `IndexOf(OrdinalIgnoreCase)` 粗筛，只有命中文件才做去标签与片段生成，去掉了整篇 `ToLowerInvariant()` 副本。实测 45 文件 / 157MB 的 Vault 上 2200ms → 800ms，10 个查询的结果逐字节一致
+> ⚠️ 升级提示：浏览器扩展需要重新加载（`chrome://extensions` → 点扩展卡片上的刷新图标），否则保存会提示未授权。
+> 被拒绝的 API 请求记录在 `%LOCALAPPDATA%\WebForge\api.log`，便于排查。
 
 ### v2.2.4 — 预览支持本地图片与视频
 

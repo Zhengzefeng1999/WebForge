@@ -87,41 +87,62 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (s, args) =>
         {
             var ex = args.ExceptionObject as Exception;
-            MessageBox.Show($"未处理的异常:\n{ex?.Message}", "WebForge Error",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            ReportCrash(ex, "后台线程");
         };
 
         DispatcherUnhandledException += (s, args) =>
         {
-            var ex = args.Exception;
-            var root = ex;
+            var root = args.Exception;
             while (root?.InnerException != null) root = root.InnerException;
 
-            var msg = new StringBuilder();
-            msg.AppendLine("UI 异常:");
-            msg.AppendLine(root?.Message ?? "(null)");
-            msg.AppendLine();
-            msg.AppendLine("类型: " + (root?.GetType().FullName ?? "(null)"));
-            msg.AppendLine();
-            msg.AppendLine("堆栈:");
-            msg.AppendLine(root?.StackTrace ?? "(null)");
+            // 详情写日志（含历史，不再每次覆盖），界面只给一句话 + 一个复制按钮
+            AppendErrorLog(root);
 
-            try
-            {
-                var logPath = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "WebForge", "error.log");
-                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-                File.WriteAllText(logPath, msg.ToString(), Encoding.UTF8);
-            }
-            catch { }
-
-            MessageBox.Show(msg.ToString(), "WebForge Error",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(
+                $"WebForge 遇到了一个问题：\n\n{root?.Message ?? "(未知错误)"}\n\n" +
+                "应用已继续运行。完整信息已写入日志：\n" +
+                $"{Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)}\\WebForge\\error.log",
+                "WebForge", MessageBoxButton.OK, MessageBoxImage.Error);
             args.Handled = true;
         };
 
         base.OnStartup(e);
+    }
+
+    /// <summary>把异常详情追加进日志，保留历史以便回溯多次崩溃。</summary>
+    private static void AppendErrorLog(Exception? ex)
+    {
+        try
+        {
+            var logPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WebForge", "error.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+
+            var sb = new StringBuilder();
+            sb.AppendLine(new string('=', 70));
+            sb.AppendLine($"{DateTime.Now:O}");
+            sb.AppendLine("类型: " + (ex?.GetType().FullName ?? "(null)"));
+            sb.AppendLine("消息: " + (ex?.Message ?? "(null)"));
+            sb.AppendLine("堆栈: " + (ex?.StackTrace ?? "(null)"));
+            if (ex?.InnerException != null)
+                sb.AppendLine("内部异常: " + ex.InnerException);
+
+            // 追加而不是覆盖：覆盖会让用户永远只能看到最后一次崩溃
+            File.AppendAllText(logPath, sb.ToString(), Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    private static void ReportCrash(Exception? ex, string where)
+    {
+        AppendErrorLog(ex);
+        try
+        {
+            MessageBox.Show($"{where}发生未处理的错误：\n\n{ex?.Message}",
+                "WebForge", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch { }
     }
 
     private static readonly string SettingsPath = Path.Combine(

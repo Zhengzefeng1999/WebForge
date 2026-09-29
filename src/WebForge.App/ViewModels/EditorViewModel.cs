@@ -78,8 +78,6 @@ public class EditorViewModel : ViewModelBaseWithCommands
         }
     }
 
-    private string _currentEditorContent = "";
-
     public event Action<string>? OnContentChanged;
     public event Action? OnActiveTabChanged;
     public event Action? OnTabsReloaded;
@@ -142,7 +140,6 @@ public class EditorViewModel : ViewModelBaseWithCommands
     /// </summary>
     public void OnEditorContentChanged(string newContent)
     {
-        _currentEditorContent = newContent;
         HtmlContent = newContent;
         if (ActiveTab == null) return;
 
@@ -155,14 +152,13 @@ public class EditorViewModel : ViewModelBaseWithCommands
     }
 
     /// <summary>
-    /// 获取当前编辑器中的内容。
+    /// 清空编辑器状态。注意这里不再缓存"最后一次从 JS 端收到的内容"：
+    /// 那个缓存切标签时不刷新，保存时若拿它兜底就会把上一个标签的正文
+    /// 写进当前文件。保存一律以 <c>ActiveTab.Content</c> 为准。
     /// </summary>
-    public string GetCurrentContent() => _currentEditorContent;
-
     public void Clear()
     {
         CurrentPath = null;
-        _currentEditorContent = "";
         HtmlContent = "";
         CurrentMeta = null;
         IsDirty = false;

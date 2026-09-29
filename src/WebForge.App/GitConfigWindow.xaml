@@ -71,7 +71,7 @@
                          BorderBrush="{StaticResource BorderBrush}" Padding="10,7" FontSize="12" />
 
                 <!-- 自动同步选项 -->
-                <Border Background="{StaticResource SurfaceBrush}" CornerRadius="6" Padding="12,10" Margin="0,0,0,16">
+                <Border Background="{StaticResource SurfaceBrush}" CornerRadius="6" Padding="12,10" Margin="0,0,0,10">
                     <StackPanel>
                         <CheckBox x:Name="ChkAutoCommit" IsChecked="True" Margin="0,0,0,6">
                             <TextBlock Text="自动提交（文件保存 5 秒后自动 git commit）" 
@@ -81,6 +81,19 @@
                             <TextBlock Text="启动时自动拉取（打开 Vault 时自动 git pull）" 
                                        Foreground="{StaticResource TextDimBrush}" FontSize="11.5" />
                         </CheckBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- TLS：仅在本机装了 HTTPS 中间人代理、Push/Pull 报证书错误时才需要 -->
+                <Border Background="{StaticResource SurfaceBrush}" CornerRadius="6" Padding="12,10" Margin="0,0,0,16">
+                    <StackPanel>
+                        <CheckBox x:Name="ChkInsecureTls" Margin="0,0,0,6">
+                            <TextBlock Text="允许对 github.com 放宽证书校验"
+                                       Foreground="{StaticResource TextDimBrush}" FontSize="11.5" />
+                        </CheckBox>
+                        <TextBlock Text="⚠️ 仅在本机运行了 SteamTools / Clash / Fiddler 等 HTTPS 中间人代理，Push/Pull 报「证书吊销状态无法验证」时才勾选。勾选后该主机的证书链不再校验，代理可截获你的 GitHub Token。"
+                                   Foreground="{StaticResource TextMutedBrush}" FontSize="10.5"
+                                   TextWrapping="Wrap" Margin="0,0,0,0" />
                     </StackPanel>
                 </Border>
 

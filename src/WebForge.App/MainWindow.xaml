@@ -28,6 +28,7 @@
         <KeyBinding Key="Delete" Command="{Binding DeleteFileCommand}" />
         <KeyBinding Key="F2" Command="{Binding RenameNodeCommand}" />
         <KeyBinding Key="F5" Command="{Binding RefreshCommand}" />
+        <KeyBinding Modifiers="Ctrl+Shift" Key="B" Command="{Binding OpenExternalCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="W" Command="{Binding CloseActiveTabCommand}" />
         <KeyBinding Modifiers="Ctrl" Key="Oem3" Command="{Binding ToggleTerminalCommand}" />
     </Window.InputBindings>
@@ -123,6 +124,11 @@
                         <!-- 抓取 -->
                         <Button x:Name="BtnScrape" Click="BtnScrape_Click" ToolTip="从网页 URL 抓取 HTML" Margin="4,0,4,0"
                                 Style="{DynamicResource ToolBarButtonStyle}">🔗 抓取</Button>
+
+                        <!-- 用系统默认浏览器打开当前页面（预览里的链接也走这条路） -->
+                        <Button x:Name="BtnOpenExternal" Click="BtnOpenExternal_Click"
+                                ToolTip="在 Chrome/Edge 中打开当前页面 (Ctrl+Shift+B)" Margin="4,0,4,0"
+                                Style="{DynamicResource ToolBarButtonStyle}">🌐 浏览器</Button>
 
                         <Separator />
 

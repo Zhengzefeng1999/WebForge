@@ -33,13 +33,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // ═══════ 核心功能 ═══════
 
 async function handleSavePage(data) {
-    const { title, html, tags, sourceUrl, description, port } = data;
+    const { title, html, tags, sourceUrl, description, port, token } = data;
     const apiPort = port || 18522;
+    if (!token) return { success: false, error: '缺少 API 令牌，请先连接桌面应用' };
 
     try {
         const response = await fetch(`http://localhost:${apiPort}/api/save-page`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'X-WebForge-Token': token,
+            },
             body: JSON.stringify({ title, html, tags, sourceUrl, description }),
         });
 
@@ -60,11 +64,13 @@ async function checkDesktopStatus(port = 18522) {
         try {
             const response = await fetch(`http://localhost:${p}/api/ping`, {
                 method: 'GET',
+                cache: 'no-store',
                 signal: AbortSignal.timeout(1500),
             });
             if (response.ok) {
                 const data = await response.json();
-                return { connected: true, port: data.port || p };
+                if (!data.token) continue;
+                return { connected: true, port: data.port || p, token: data.token };
             }
         } catch { /* 继续尝试下一个端口 */ }
     }
