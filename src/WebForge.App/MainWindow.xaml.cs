@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -212,6 +213,59 @@ public partial class MainWindow : Window
     }
 
     private bool _forceClose;
+
+    // ═══════ 最大化时避开任务栏 ═══════
+
+    private const int WM_GETMINMAXINFO = 0x0024;
+
+    /// <summary>
+    /// 接管 WM_GETMINMAXINFO，把最大化尺寸限制在「当前所在显示器的工作区」。
+    ///
+    /// 为什么需要：本窗口是自定义 chrome（WindowStyle=None + AllowsTransparency=True），
+    /// 而 AllowsTransparency=True 会让 WPF 跳过它默认的 WM_GETMINMAXINFO 处理。
+    /// 默认处理本来负责把最大化尺寸限制在工作区（扣掉任务栏），跳过之后 WPF 就按
+    /// 整个显示器尺寸铺满，于是任务栏被盖住。
+    ///
+    /// 为什么用 Win32 的 GetMonitorInfo 而不是 SystemParameters.WorkArea：
+    /// 后者是「主显示器 + DIP」，多显示器下会错位（用户把窗口拖到副屏再最大化就崩）。
+    /// WM_GETMINMAXINFO 收的是物理像素，用 MonitorFromWindow 取当前窗口所在
+    /// 显示器的 rcWork 才能对，多屏 / 不同 DPI 都正确。
+    /// </summary>
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var helper = new System.Windows.Interop.WindowInteropHelper(this);
+        var src = System.Windows.Interop.HwndSource.FromHwnd(helper.Handle);
+        src?.AddHook(WindowProc);
+    }
+
+    private IntPtr WindowProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_GETMINMAXINFO)
+        {
+            try
+            {
+                var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+                var monitor = NativeMethods.MonitorFromWindow(hwnd, MonitorFlags.MONITOR_DEFAULTTONEAREST);
+                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (NativeMethods.GetMonitorInfo(monitor, ref info))
+                {
+                    // MaxPosition 要用「工作区相对显示器的偏移」，不是工作区绝对坐标
+                    mmi.ptMaxPosition.X = info.rcWork.Left - info.rcMonitor.Left;
+                    mmi.ptMaxPosition.Y = info.rcWork.Top - info.rcMonitor.Top;
+                    mmi.ptMaxSize.X = info.rcWork.Width;
+                    mmi.ptMaxSize.Y = info.rcWork.Height;
+                    Marshal.StructureToPtr(mmi, lParam, false);
+                    handled = true;
+                }
+            }
+            catch
+            {
+                // 取不到显示器信息就保持 WPF 默认行为，不要因此把窗口弄坏
+            }
+        }
+        return IntPtr.Zero;
+    }
 
     /// <summary>
     /// 退出前保存所有脏标签页，完成后强制关闭窗口。
@@ -1669,4 +1723,61 @@ public class ColorToBrushConverter : IValueConverter
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
         => throw new NotSupportedException();
+}
+
+// ═══════════ Win32 互操作（最大化避开任务栏所需）═══════════
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct POINT
+{
+    public int X;
+    public int Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RECT
+{
+    public int Left, Top, Right, Bottom;
+    public int Width => Right - Left;
+    public int Height => Bottom - Top;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct MINMAXINFO
+{
+    public POINT ptReserved;
+    public POINT ptMaxSize;
+    public POINT ptMaxPosition;
+    public POINT ptMinTrackSize;
+    public POINT ptMaxTrackSize;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct MONITORINFO
+{
+    public int cbSize;
+    public RECT rcMonitor;   // 整个显示器
+    public RECT rcWork;      // 工作区（已扣掉任务栏/工具栏）
+    public int dwFlags;
+}
+
+internal enum MonitorFlags : uint
+{
+    MONITOR_DEFAULTTONULL = 0,
+    MONITOR_DEFAULTTOPRIMARY = 1,
+    MONITOR_DEFAULTTONEAREST = 2,
+}
+
+internal static class NativeMethods
+{
+    // 用传统 DllImport 而非 LibraryImport：后者要求项目开 AllowUnsafeBlocks，
+    // 为这两处 P/Invoke 改全局编译设置不划算，调用量也小到无所谓。
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr MonitorFromWindow(IntPtr hwnd, MonitorFlags dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetMonitorInfoW",
+        CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 }
