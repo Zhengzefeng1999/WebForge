@@ -11,7 +11,7 @@ if (-not (Test-Path $ExeSource)) {
 }
 $InstallDir  = Join-Path $env:LOCALAPPDATA 'Programs\WebForge'
 $ExeTarget   = Join-Path $InstallDir 'WebForge.exe'
-$Version     = '2.2.4'   # bump with each release
+$Version     = '2.2.5'   # bump with each release
 
 if (-not (Test-Path $ExeSource)) {
     Write-Error "publish\WebForge.exe not found. Run 'dotnet publish src/WebForge.App -c Release -r win-x64 --self-contained true -o publish' first."
