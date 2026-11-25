@@ -3,304 +3,107 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WebForge 使用手册 v2.1</title>
+<title>WebForge 使用手册 v3.0</title>
 <style>
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-  :root{--bg:#1a1b26;--surface:#24283b;--surface2:#2f3347;--border:#3b4261;
-    --text:#c0caf5;--dim:#565f89;--muted:#414868;--accent:#7aa2f7;
-    --accent2:#bb9af7;--success:#9ece6a;--warning:#e0af68;--error:#f7768e}
-  body{font-family:'Segoe UI','Microsoft YaHei',-apple-system,sans-serif;
-    background:var(--bg);color:var(--text);line-height:1.8;font-size:15px}
-  .hero{background:linear-gradient(135deg,#1a1b26 0%,#24283b 50%,#1e2a4a 100%);
-    border-bottom:1px solid var(--border);padding:80px 24px 60px;text-align:center;
-    position:relative;overflow:hidden}
-  .hero::before{content:'';position:absolute;top:-50%;left:-50%;width:200%;height:200%;
-    background:radial-gradient(ellipse at 30% 50%,rgba(122,162,247,0.08) 0%,transparent 60%),
-    radial-gradient(ellipse at 70% 50%,rgba(187,154,247,0.06) 0%,transparent 60%)}
-  .hero h1{font-size:48px;font-weight:700;position:relative;letter-spacing:-1px}
+  :root{
+    --bg:#161722;--sidebar:#1b1d2b;--surface:#222639;--border:rgba(130,148,200,0.18);
+    --text:#d5dcf7;--dim:#8e98bf;--muted:#5b6489;--accent:#7aa2f7;
+    --accent2:#bb9af7;--success:#9ece6a;--warning:#e0af68;--error:#f7768e
+  }
+  body{font-family:'Inter','Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI',sans-serif;
+    background:var(--bg);color:var(--text);line-height:1.75;font-size:15px}
+  .hero{background:radial-gradient(ellipse at 25% 0%,rgba(122,162,247,0.16),transparent 55%),
+    radial-gradient(ellipse at 80% 100%,rgba(187,154,247,0.12),transparent 50%),var(--sidebar);
+    border-bottom:1px solid var(--border);padding:72px 24px 56px;text-align:center}
+  .hero h1{font-size:44px;font-weight:700;letter-spacing:-1px}
   .hero h1 span{color:var(--accent)}
-  .hero p{color:var(--dim);font-size:18px;margin-top:12px;position:relative}
-  .badge{display:inline-flex;align-items:center;gap:6px;background:var(--surface);
-    border:1px solid var(--border);border-radius:20px;padding:6px 16px;font-size:13px;
-    color:var(--dim);margin:20px 6px 0}
-  .dot{width:8px;height:8px;border-radius:50%}.dot-green{background:var(--success)}
-  .dot-blue{background:var(--accent)}
-  .container{max-width:860px;margin:0 auto;padding:48px 24px 80px}
-  h2{font-size:26px;font-weight:700;margin:56px 0 20px;padding-bottom:10px;
-    border-bottom:1px solid var(--border);letter-spacing:-0.5px}
-  h2::before{content:'';}
-  h3{font-size:18px;font-weight:600;margin:32px 0 12px;color:var(--accent)}
-  h4{font-size:15px;font-weight:600;margin:20px 0 8px;color:var(--text)}
-  p{margin:10px 0}
-  a{color:var(--accent);text-decoration:none;border-bottom:1px solid transparent;transition:border-color 0.2s}
-  a:hover{border-color:var(--accent)}
-  .card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;margin:20px 0}
-  .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;
-    padding:20px;transition:border-color 0.2s,transform 0.15s}
-  .card:hover{border-color:var(--accent);transform:translateY(-2px)}
-  .card .icon{font-size:28px;margin-bottom:10px}
-  .card h4{margin:0 0 6px;font-size:15px}
+  .hero p{color:var(--dim);font-size:17px;margin-top:10px}
+  .badges{display:flex;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:22px}
+  .badge{display:inline-flex;align-items:center;gap:7px;background:var(--surface);
+    border:1px solid var(--border);border-radius:999px;padding:5px 14px;font-size:12.5px;color:var(--dim)}
+  .dot{width:7px;height:7px;border-radius:50%}.dot-g{background:var(--success)}.dot-b{background:var(--accent)}
+  .container{max-width:880px;margin:0 auto;padding:44px 24px 80px}
+  h2{font-size:24px;font-weight:700;margin:48px 0 18px;padding-bottom:10px;border-bottom:1px solid var(--border)}
+  h3{font-size:17px;font-weight:600;margin:26px 0 10px;color:var(--accent)}
+  p{margin:8px 0;color:var(--text)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;margin:18px 0}
+  .card{background:var(--sidebar);border:1px solid var(--border);border-radius:12px;padding:18px}
+  .card h4{font-size:14.5px;margin-bottom:6px;color:var(--text)}
   .card p{font-size:13px;color:var(--dim);margin:0}
-  code{background:var(--surface);border:1px solid var(--border);border-radius:4px;
-    padding:2px 7px;font-size:13px;font-family:'Cascadia Code','Consolas',monospace;color:var(--accent2)}
-  pre{background:var(--surface);border:1px solid var(--border);border-radius:8px;
-    padding:16px 20px;overflow-x:auto;font-size:13px;margin:12px 0;line-height:1.6}
-  pre code{background:none;border:none;padding:0;color:var(--text)}
-  kbd{display:inline-block;background:var(--surface2);border:1px solid var(--border);
-    border-radius:4px;padding:1px 7px;font-size:12px;font-family:inherit;color:var(--text)}
-  table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14px}
-  th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--border)}
-  th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.5px}
-  td{color:var(--text)}tr:hover td{background:var(--surface)}
-  .steps{counter-reset:step;list-style:none;padding:0}
-  .steps li{counter-increment:step;padding:14px 0 14px 48px;position:relative;border-bottom:1px solid var(--border)}
-  .steps li::before{content:counter(step);position:absolute;left:0;top:12px;
-    width:30px;height:30px;background:var(--accent);color:var(--bg);border-radius:50%;
-    display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
-  .steps li:last-child{border-bottom:none}
-  .tip{background:rgba(122,162,247,0.08);border-left:3px solid var(--accent);
-    border-radius:0 6px 6px 0;padding:12px 16px;margin:16px 0;font-size:14px}
-  .tip::before{content:'💡 '}
-  .warn{background:rgba(247,119,142,0.08);border-left:3px solid var(--error);
-    border-radius:0 6px 6px 0;padding:12px 16px;margin:16px 0;font-size:14px}
-  .warn::before{content:'⚠️ '}
-  footer{text-align:center;padding:40px 24px;color:var(--muted);font-size:13px;border-top:1px solid var(--border)}
-  @media(max-width:600px){.hero h1{font-size:32px}.card-grid{grid-template-columns:1fr}}
+  code{background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:1px 6px;
+    font-size:13px;font-family:'Cascadia Code','JetBrains Mono',Consolas,monospace;color:var(--accent2)}
+  kbd{display:inline-block;background:var(--surface);border:1px solid var(--border);border-radius:5px;
+    padding:1px 7px;font-size:12px;font-family:'Cascadia Code',monospace;color:var(--text)}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase}
+  tr:hover td{background:var(--sidebar)}
+  .tip{background:rgba(122,162,247,0.09);border-left:3px solid var(--accent);
+    border-radius:0 8px 8px 0;padding:12px 16px;margin:16px 0;font-size:13.5px;color:var(--text)}
+  footer{text-align:center;padding:36px 24px;color:var(--muted);font-size:13px;border-top:1px solid var(--border)}
 </style>
 </head>
 <body>
-
 <header class="hero">
   <h1>Web<span>Forge</span></h1>
-  <p>HTML 收藏管理器 · 把网页锻造成你的知识利器</p>
-  <div>
-    <span class="badge"><span class="dot dot-green"></span> v2.2.4</span>
-    <span class="badge"><span class="dot dot-blue"></span> 本地优先 · GitHub 同步</span>
+  <p>现代离线 HTML 知识库 · 仿 Obsidian · 实时预览 · Git 同步 · ConPTY 终端</p>
+  <div class="badges">
+    <span class="badge"><span class="dot dot-g"></span> v3.0.0</span>
+    <span class="badge"><span class="dot dot-b"></span> React 19 + Monaco + ConPTY + .NET 8</span>
   </div>
 </header>
 
-<div class="container">
+<main class="container">
+  <h2>快速上手</h2>
+  <div class="grid">
+    <div class="card">
+      <h4>1. 打开 Vault 文件夹</h4>
+      <p>按 <kbd>Ctrl+O</kbd> 或点击左上角 Vault 切换胶囊，选择任意本地目录作为 HTML 收藏库；支持最近 Vault 快速切换。</p>
+    </div>
+    <div class="card">
+      <h4>2. 收集与创作页面</h4>
+      <p>点击侧栏新建（提供 3 套内建模板 + 自定义 <code>_templates/</code>），或直接从资源管理器拖入 <code>.html</code>，或用 URL 抓取与浏览器扩展一键保存。</p>
+    </div>
+    <div class="card">
+      <h4>3. 源码 / 分屏 / 预览</h4>
+      <p>右上角三段切换器或 <kbd>Ctrl+1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 随时切换视图；未保存修改 220ms 内存实时同步，零临时文件。</p>
+    </div>
+    <div class="card">
+      <h4>4. 属性、标签与搜索</h4>
+      <p>点右上角「属性」编辑标题、置顶、标签与来源链接；<kbd>Ctrl+K</kbd> 打开命令面板，<kbd>Ctrl+Shift+F</kbd> 全文搜索。</p>
+    </div>
+  </div>
 
-<!-- ═══ 快速入门 ═══ -->
-<h2>快速入门</h2>
+  <h2>快捷键一览</h2>
+  <table>
+    <tr><th>快捷键</th><th>说明</th></tr>
+    <tr><td><kbd>Ctrl+K</kbd> / <kbd>Ctrl+P</kbd></td><td>Spotlight 命令面板（快速跳转文件、切换主题、执行命令）</td></tr>
+    <tr><td><kbd>Ctrl+O</kbd></td><td>打开或切换 Vault 文件夹</td></tr>
+    <tr><td><kbd>Ctrl+N</kbd></td><td>新建 HTML 页面（含模板选择）</td></tr>
+    <tr><td><kbd>Ctrl+S</kbd></td><td>原子保存当前标签页</td></tr>
+    <tr><td><kbd>Ctrl+W</kbd> / 标签中键</td><td>关闭标签页（未保存自动提示）</td></tr>
+    <tr><td><kbd>Ctrl+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></td><td>纯源码 / 左右分屏 / 沉浸预览</td></tr>
+    <tr><td><kbd>Ctrl+B</kbd></td><td>展开 / 收起左侧边栏</td></tr>
+    <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>切换到全文内容搜索面板</td></tr>
+    <tr><td><kbd>Ctrl+Shift+B</kbd></td><td>在系统默认浏览器中打开当前页面</td></tr>
+    <tr><td><kbd>Ctrl+`</kbd></td><td>展开 / 收起真实 ConPTY 集成终端</td></tr>
+    <tr><td><kbd>Ctrl+Shift+C</kbd> / <kbd>H</kbd> / <kbd>L</kbd> / <kbd>P</kbd></td><td>Git 变更与提交 / 提交历史 Diff / Pull / Push</td></tr>
+    <tr><td><kbd>F2</kbd> / <kbd>Delete</kbd> / <kbd>F5</kbd></td><td>文件树行内重命名 / 删除 / 刷新</td></tr>
+  </table>
 
-<ol class="steps">
-  <li><strong>下载</strong> — <a href="https://github.com/Zhengzefeng1999/WebForge/releases">Releases</a> 下载 <code>WebForge.exe</code>，双击运行。</li>
-  <li><strong>打开 Vault</strong> — <kbd>Ctrl+O</kbd> 选择文件夹作为知识库。下次启动自动打开。</li>
-  <li><strong>导入文件</strong> — 从资源管理器拖 <code>.html</code> 到左侧树节点，或右键新建。</li>
-  <li><strong>编辑</strong> — 点击文件，默认全预览。点「源码」分屏编辑，再点循环切换视图。</li>
-  <li><strong>保存</strong> — <kbd>Ctrl+S</kbd>。</li>
-</ol>
+  <h2>安全与 Git 同步</h2>
+  <div class="tip">
+    <strong>双源隔离 + 凭据保护：</strong>
+    WebForge 的预览页面运行在独立本地端口 Origin，受浏览器同源策略严格隔离；GitHub Token 使用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code>，提交时系统强制将整个 <code>.webforge/</code> 移出 Git 索引；若检测到打开的目录是软件源码仓库，系统会自动停用自动提交以防误推个人文件。
+  </div>
 
-<div class="tip">Win11 开箱即用。Win10 需装 <a href="https://go.microsoft.com/fwlink/p/?LinkId=2124703">WebView2 Runtime</a>。</div>
-
-<!-- ═══ 快捷键 ═══ -->
-<h2>快捷键速查</h2>
-<table>
-  <tr><th>快捷键</th><th>功能</th></tr>
-  <tr><td><kbd>Ctrl+O</kbd></td><td>打开 Vault</td></tr>
-  <tr><td><kbd>Ctrl+N</kbd></td><td>新建 HTML</td></tr>
-  <tr><td><kbd>Ctrl+S</kbd></td><td>保存</td></tr>
-  <tr><td><kbd>F5</kbd></td><td>刷新文件树</td></tr>
-  <tr><td><kbd>F2</kbd></td><td>重命名选中文件/文件夹</td></tr>
-  <tr><td><kbd>Delete</kbd></td><td>删除选中项</td></tr>
-  <tr><td><kbd>Ctrl+W</kbd></td><td>关闭当前标签页（或中键点击标签）</td></tr>
-  <tr><td><kbd>Ctrl+`</kbd></td><td>切换终端面板</td></tr>
-  <tr><td><kbd>Ctrl+Shift+C</kbd></td><td>手动提交（Commit）</td></tr>
-  <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>查看提交历史</td></tr>
-  <tr><td><kbd>Ctrl+Shift+P</kbd></td><td>Push 到 GitHub</td></tr>
-  <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>从 GitHub Pull</td></tr>
-</table>
-
-<div class="tip">焦点在 Monaco 编辑器或预览页内时，上述快捷键同样生效（经 WebView 内部转发，无需先点回窗口）。</div>
-
-<!-- ═══ Vault & 文件管理 ═══ -->
-<h2>Vault 与文件管理（仿 Obsidian）</h2>
-
-<h3>文件夹树</h3>
-<p>左侧面板展示 Vault 的完整目录结构：<strong>文件夹 = 分类，HTML 文件 = 笔记</strong>。系统目录（<code>_templates</code>、<code>.webforge</code>）自动隐藏。</p>
-
-<h3>展开/折叠箭头</h3>
-<p>有子节点的文件夹显示 <strong>▶ 箭头</strong>，点击展开为 ▼，再点击折叠。叶子文件不显示箭头。</p>
-
-<h3>长文件名</h3>
-<p>文件名过长时自动<strong>省略号截断</strong>，鼠标悬停显示<strong>完整名称 ToolTip</strong>。文件树始终适配侧栏宽度，不会被长文件名顶到右侧。</p>
-
-<h3>拖拽移动</h3>
-<p>在文件树中<strong>直接拖动</strong>文件或文件夹到目标文件夹上，即可移动归类：</p>
-<pre><code>📁 前端技巧          📁 前端技巧
-   📄 CSS.html   →      📄 CSS.html
-📁 后端笔记             📁 后端笔记
-   📄 API.html             📄 API.html
-                     📄 Grid.html  ← 从外部拖入</code></pre>
-
-<h3>多标签页</h3>
-<p>编辑器支持同时打开多个 HTML 文件，顶部标签栏显示文件名 + ✕ 关闭按钮。点击左侧文件打开新标签或切换到已有标签。<strong>中键点击标签</strong>或 <kbd>Ctrl+W</kbd> 直接关闭当前标签。悬停标签可查看完整文件路径。</p>
-
-<h3>右键菜单</h3>
-<table>
-  <tr><th>操作</th><th>效果</th></tr>
-  <tr><td>📄 在此新建 HTML</td><td>在选中文件夹内创建空白页面</td></tr>
-  <tr><td>📂 在此新建子文件夹</td><td>在选中文件夹内创建子目录</td></tr>
-  <tr><td>🔍 在此文件夹中搜索</td><td>限定搜索范围到该文件夹</td></tr>
-  <tr><td>✏️ 重命名 (F2)</td><td>重命名文件（自动保留 .html 后缀）或文件夹</td></tr>
-  <tr><td>🗑️ 删除</td><td>删除文件或文件夹（含内容）</td></tr>
-</table>
-
-<div class="warn">删除文件夹会递归删除所有文件，操作前有确认提示。</div>
-
-<!-- ═══ 全文搜索 ═══ -->
-<h2>全文搜索</h2>
-<p>搜索 HTML 文件正文内容（去除标签后），显示匹配片段（前后各 60 字符）：</p>
-<pre><code>搜索：flexbox
-→ layout.html  …使用 Flexbox 布局可以轻松实现…  (第 42 行)
-→ css-tips.html …搭配 Flexbox 和 Grid 能解决…  (第 18 行)</code></pre>
-<p>结果下拉显示<strong>文件名和匹配片段</strong>，双击打开。右键文件夹可限定搜索范围。</p>
-
-<!-- ═══ 视图切换 ═══ -->
-<h2>视图切换</h2>
-
-<p>工具栏只有两个按钮，各自循环切换：</p>
-
-<pre><code>默认：全屏预览
-
-[源码] 按钮循环：
-  预览 → 分屏（左编辑+右预览）→ 纯源码 → 预览
-
-[预览] 按钮循环：
-  源码 → 分屏 → 预览 → 源码</code></pre>
-
-<div class="tip">分屏模式下中间分割线可拖动调整比例。编辑内容防抖 800ms 后自动刷新预览；纯源码模式下预览暂停刷新（切回分屏/预览时自动补刷）。</div>
-
-<!-- ═══ 编辑 & 预览 ═══ -->
-<h2>Monaco 编辑器</h2>
-<p>内置 VS Code 同款编辑器：HTML/CSS/JS 语法高亮、自动补全、Emmet、代码折叠、多光标、MiniMap。编辑器配色<strong>跟随应用主题</strong>（浅色主题自动用亮色编辑器）。分屏/窗口缩放时编辑器自动重新布局，滚动条始终贴合编辑区右缘。</p>
-
-<div class="warn">另一台设备 clone 后 Monaco Editor 不存在（已加入 .gitignore），编译前需先运行 <code>scripts\setup-monaco.bat</code> 下载。编译时若缺失会直接报错提示。</div>
-
-<!-- ═══ 主题系统 ═══ -->
-<h2>主题系统</h2>
-
-<p>工具栏点击 <strong>🎨 主题</strong> 按钮循环切换，选择自动记住，下次启动恢复。编辑器（Monaco）配色跟随当前主题。</p>
-
-<table>
-  <tr><th>主题</th><th>类型</th><th>风格</th></tr>
-  <tr><td>🌌 极光暗夜</td><td>暗色</td><td>深蓝黑底 + 蓝紫高亮（默认）</td></tr>
-  <tr><td>🌲 森林幽暗</td><td>暗色</td><td>暗绿底 + 翡翠绿高亮</td></tr>
-  <tr><td>🌊 深海暗蓝</td><td>暗色</td><td>海洋青暗色</td></tr>
-  <tr><td>🌅 暮光暖暗</td><td>暗色</td><td>暖橙暗色</td></tr>
-  <tr><td>🍂 莫兰迪浅米</td><td>浅色</td><td>暖米白 + 灰玫瑰，低饱和高级感</td></tr>
-  <tr><td>🌿 莫兰迪灰绿</td><td>浅色</td><td>鼠尾草绿浅色</td></tr>
-  <tr><td>🖤 莫兰迪暗灰</td><td>暗色</td><td>炭灰棕暗色</td></tr>
-  <tr><td>💠 莫兰迪灰蓝</td><td>暗色</td><td>雾灰蓝暗色</td></tr>
-</table>
-
-<h3>莫兰迪色系</h3>
-<p>灵感来自意大利画家 Giorgio Morandi：所有颜色混入灰度，<strong>低饱和度、柔和高级、不刺眼</strong>。即使冷色也带暖灰底色，长时间使用不疲劳。</p>
-
-<h3>架构</h3>
-<pre><code>Themes/
-├── AuroraDark.xaml     ← 极光暗夜
-├── ForestDark.xaml     ← 森林幽暗
-├── OceanDark.xaml      ← 深海暗蓝
-├── SunsetDark.xaml     ← 暮光暖暗
-├── MorandiBeige.xaml   ← 莫兰迪浅米
-├── MorandiSage.xaml    ← 莫兰迪灰绿
-├── MorandiCharcoal.xaml← 莫兰迪暗灰
-└── MorandiSlate.xaml   ← 莫兰迪灰蓝</code></pre>
-<p>每套主题自带完整配色与控件模板（含垂直/水平滚动条），切换时整体替换资源字典，瞬间生效。</p>
-
-<!-- ═══ GitHub 同步 ═══ -->
-<h2>GitHub 同步</h2>
-
-<h3>配置（一次配置，永久记住）</h3>
-<ol class="steps">
-  <li>GitHub 创建<strong>空仓库</strong>（不要勾选 README）</li>
-  <li>Settings → Developer settings → Tokens (classic) → 勾选 <code>repo</code> → 生成复制</li>
-  <li>WebForge 工具栏 <strong>🔧 配置 Git</strong> → 填入仓库地址 + Token</li>
-  <li>保存后自动验证，配置持久化到 <code>.webforge/</code>（Token 加密存储），<strong>重开软件自动恢复</strong></li>
-</ol>
-
-<h3>日常操作</h3>
-<table>
-  <tr><th>操作</th><th>快捷键</th><th>说明</th></tr>
-  <tr><td>Pull</td><td><kbd>Ctrl+Shift+L</kbd></td><td>拉取远程更新，自动合并</td></tr>
-  <tr><td>Commit</td><td><kbd>Ctrl+Shift+C</kbd></td><td>手动提交，查看变更文件列表，自定义消息</td></tr>
-  <tr><td>Push</td><td><kbd>Ctrl+Shift+P</kbd></td><td>推送到 GitHub</td></tr>
-  <tr><td>历史</td><td><kbd>Ctrl+Shift+H</kbd></td><td>查看分支名、提交总数、每条提交的消息/作者/时间/SHA</td></tr>
-</table>
-
-<h3>手动提交</h3>
-<p>点击工具栏「📝 提交」或 <kbd>Ctrl+Shift+C</kbd>，弹出对话框显示<strong>所有变更文件列表</strong>。可自定义提交消息，或点击快捷按钮（更新文件 / 修复问题 / 添加新功能 / 抓取网页）。</p>
-
-<h3>冲突处理</h3>
-<p>Pull 时如果远程和本地修改了同一文件，自动弹出冲突提示，列出所有冲突文件：</p>
-<ul style="margin:8px 0 8px 20px;color:var(--dim)">
-  <li><strong>确定</strong>：保留冲突标记（<code>&lt;&lt;&lt;&lt;&lt;&lt;&lt;</code> / <code>=======</code> / <code>&gt;&gt;&gt;&gt;&gt;&gt;&gt;</code>），在编辑器中手动编辑解决</li>
-  <li><strong>取消</strong>：放弃本次合并，恢复到合并前状态</li>
-</ul>
-
-<h3>多设备同步</h3>
-<pre><code>电脑 A ←→ GitHub ←→ 电脑 B
- (Pull/Push)       (Pull/Push)</code></pre>
-
-<div class="warn">Token 用 Windows DPAPI 加密存储在 <code>.webforge/.git-credentials</code>，RemoteUrl + Branch 存在 <code>.webforge/.git-config.json</code>。两份文件均在 .gitignore 中排除，绝不提交到 GitHub。</div>
-
-<div class="warn">多设备使用：另一台设备上传前<strong>必须先 Pull 再 Push</strong>，否则会覆盖远程仓库。冲突时需手动解决合并冲突。不要用 <code>--force</code>。</div>
-
-<!-- ═══ 扩展 ═══ -->
-<h2>浏览器扩展</h2>
-<ol class="steps">
-  <li>Chrome/Edge 打开 <code>chrome://extensions</code></li>
-  <li>开启「开发者模式」→「加载已解压的扩展」→ 选 <code>extension/</code> 文件夹</li>
-  <li>浏览网页时点扩展图标 → 一键保存到 Vault</li>
-</ol>
-<div class="tip">WebForge 桌面端需在后台运行（localhost:18522）。</div>
-
-<!-- ═══ 抓取 ═══ -->
-<h2>网页抓取</h2>
-<p>URL → 下载 HTML → CSS 内联 → 图片转 base64 → 单文件保存。图片上限 2MB，JS 不下载。</p>
-
-<h3>微信公众号文章</h3>
-<p>支持 <code>mp.weixin.qq.com/s/xxx</code> 链接：懒加载图片（<code>data-src</code>）自动抓取内联；无扩展名的 mmbiz 图片 URL 通过路径段 / <code>wx_fmt</code> 参数 / <code>data-type</code> 属性识别格式；标题从 <code>og:title</code> 回退并回填。超过 2MB 的动图保留远程引用。</p>
-<div class="tip">偶发「环境异常」验证页（微信对频繁访问触发）：状态栏会提示，稍等重试即可。</div>
-
-<!-- ═══ 常见问题 ═══ -->
-<h2>常见问题</h2>
-
-<h4>Q: 源码不显示？</h4>
-<p>等状态栏变成「✅ 就绪」后再操作。首次启动 WebView2 需要几秒初始化。</p>
-
-<h4>Q: 另一台设备编译后编辑器空白？</h4>
-<p>Monaco Editor 不纳入 Git。clone 后先运行 <code>scripts\setup-monaco.bat</code> 下载。</p>
-
-<h4>Q: 关闭 exe 后 Git 配置丢失？</h4>
-<p>v2.1 已修复。配置持久化到 <code>.webforge/.git-config.json</code>（RemoteUrl + Branch）和 <code>.webforge/.git-credentials</code>（Token 加密），重启自动恢复。</p>
-
-<h4>Q: Push 报错？</h4>
-<p>常见原因：① 没先 commit（WebForge 会自动处理）② Token 权限不够（需勾选 repo）③ 网络问题。</p>
-
-<h4>Q: 关闭窗口时没保存会丢吗？</h4>
-<p>不会。有未保存修改时关闭窗口会弹出提示：<strong>「是」全部保存后退出 /「否」放弃修改 /「取消」继续编辑</strong>。另外关闭单个脏标签页时也会先确认。</p>
-
-<h4>Q: 文件树里长文件名显示不全？</h4>
-<p>v2.2 起长文件名以省略号截断显示，鼠标悬停可看完整名称（ToolTip）。文件树始终贴住左侧，不会被顶到右侧。</p>
-
-<h4>Q: 怎么切换主题？</h4>
-<p>工具栏点击「🎨 主题」循环切换 8 套主题（极光/森林/深海/暮光暗色 + 莫兰迪浅米/灰绿/暗灰/灰蓝）。选择自动记住。</p>
-
-<h4>Q: 怎么发给别人？</h4>
-<p>直接发 <code>WebForge.exe</code>（91MB），对方双击即用。</p>
-
-<h4>Q: 能放 Markdown 吗？</h4>
-<p>目前仅支持 HTML。未来可扩展。</p>
-
-</div>
+  <h2>真实 ConPTY 终端</h2>
+  <p>按 <kbd>Ctrl+`</kbd> 唤出底部终端，支持 <code>PowerShell</code> 与 <code>CMD</code> 一键切换，完整兼容 ANSI 彩色输出、Tab 补全与 <code>git</code> / <code>python</code> / <code>node</code> / <code>claude</code> / <code>pi</code> 等交互式命令行工具。</p>
+</main>
 
 <footer>
-  <p>WebForge v2.2.4 · Made with ❤️ · <a href="https://github.com/Zhengzefeng1999/WebForge">GitHub</a></p>
-  <p style="margin-top:6px">本地优先 · 纯文本 · 开源免费 · 八套主题 · Git 全功能</p>
+  WebForge v3.0.0 · MIT License · 本地优先的 HTML 知识库工作台
 </footer>
-
 </body>
 </html>

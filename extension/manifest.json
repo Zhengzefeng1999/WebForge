@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WebForge Collector",
-  "version": "0.1.0",
-  "description": "一键保存网页到 WebForge 桌面应用",
+  "version": "0.2.0",
+  "description": "一键保存网页到 WebForge v3.0 桌面知识库（支持分类文件夹与标签）",
   "author": "WebForge",
   "icons": {
     "16": "icons/icon-16.png",
@@ -26,6 +26,7 @@
     "storage"
   ],
   "host_permissions": [
-    "http://localhost:*/*"
+    "http://localhost:*/*",
+    "http://127.0.0.1:*/*"
   ]
 }

@@ -6,26 +6,28 @@
     <title>WebForge Collector</title>
     <style>
         :root {
-            --bg: #1a1b26;
-            --surface: #24283b;
-            --surface2: #2f3347;
-            --text: #c0caf5;
-            --text-dim: #565f89;
+            --bg: #161722;
+            --sidebar: #1b1d2b;
+            --surface: #222639;
+            --border: rgba(130, 148, 200, 0.18);
+            --text: #d5dcf7;
+            --text-dim: #8e98bf;
+            --text-muted: #5b6489;
             --accent: #7aa2f7;
-            --accent2: #bb9af7;
+            --accent-hover: #92b4ff;
+            --accent-fg: #0f1320;
+            --accent-soft: rgba(122, 162, 247, 0.16);
             --success: #9ece6a;
             --error: #f7768e;
-            --warning: #e0af68;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
-            width: 360px;
-            min-height: 200px;
+            width: 368px;
             background: var(--bg);
             color: var(--text);
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
             font-size: 13px;
             padding: 16px;
         }
@@ -33,274 +35,237 @@
         .header {
             display: flex;
             align-items: center;
-            gap: 8px;
-            margin-bottom: 16px;
+            justify-content: space-between;
+            margin-bottom: 14px;
             padding-bottom: 12px;
-            border-bottom: 1px solid var(--surface2);
+            border-bottom: 1px solid var(--border);
         }
 
-        .header h1 {
-            font-size: 16px;
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .brand h1 {
+            font-size: 15px;
             font-weight: 600;
-            color: var(--accent);
-            letter-spacing: 0.5px;
+            letter-spacing: -0.2px;
+            color: var(--text);
         }
 
-        .header .version {
-            font-size: 10px;
-            color: var(--text-dim);
+        .vault-badge {
+            font-size: 11px;
+            color: var(--accent);
+            background: var(--accent-soft);
+            padding: 2px 8px;
+            border-radius: 999px;
+            max-width: 140px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .status {
-            padding: 8px 12px;
-            border-radius: 4px;
+            padding: 8px 11px;
+            border-radius: 8px;
             margin-bottom: 12px;
             font-size: 12px;
+            line-height: 1.45;
             display: none;
         }
 
         .status.connected {
             display: block;
-            background: rgba(158, 206, 106, 0.1);
+            background: rgba(158, 206, 106, 0.10);
             color: var(--success);
-            border: 1px solid rgba(158, 206, 106, 0.2);
+            border: 1px solid rgba(158, 206, 106, 0.25);
         }
 
         .status.error {
             display: block;
-            background: rgba(247, 118, 142, 0.1);
+            background: rgba(247, 118, 142, 0.10);
             color: var(--error);
-            border: 1px solid rgba(247, 118, 142, 0.2);
+            border: 1px solid rgba(247, 118, 142, 0.25);
         }
 
         .status.saving {
             display: block;
-            background: rgba(122, 162, 247, 0.1);
+            background: var(--accent-soft);
             color: var(--accent);
-            border: 1px solid rgba(122, 162, 247, 0.2);
+            border: 1px solid rgba(122, 162, 247, 0.28);
         }
 
         label {
             display: block;
             font-size: 11px;
+            font-weight: 500;
             color: var(--text-dim);
-            margin-bottom: 4px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
+            margin-bottom: 5px;
         }
 
-        input, textarea {
+        input, textarea, select {
             width: 100%;
             padding: 8px 10px;
-            background: var(--surface);
+            background: var(--sidebar);
             color: var(--text);
-            border: 1px solid var(--surface2);
-            border-radius: 4px;
-            font-size: 13px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 12.5px;
             font-family: inherit;
-            margin-bottom: 12px;
+            margin-bottom: 11px;
+            transition: border-color 0.15s;
         }
 
-        input:focus, textarea:focus {
+        input:focus, textarea:focus, select:focus {
             outline: none;
             border-color: var(--accent);
         }
 
         textarea {
             resize: vertical;
-            min-height: 48px;
+            min-height: 46px;
         }
 
-        .tag-row {
+        #tags-container {
             display: flex;
-            gap: 6px;
-            margin-bottom: 4px;
-        }
-
-        .tag-row input {
-            flex: 1;
-            margin-bottom: 4px;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin: -6px 0 10px;
         }
 
         .tag-chip {
             display: inline-flex;
             align-items: center;
             gap: 4px;
-            background: var(--surface2);
+            background: var(--accent-soft);
             color: var(--accent);
             padding: 2px 8px;
-            border-radius: 12px;
+            border-radius: 999px;
             font-size: 11px;
-            margin: 2px;
             cursor: pointer;
         }
 
         .tag-chip:hover {
             background: var(--accent);
-            color: var(--bg);
+            color: var(--accent-fg);
         }
 
-        .tag-chip .remove {
-            font-size: 14px;
-            line-height: 1;
-            opacity: 0.6;
-        }
-
-        .tag-chip:hover .remove {
-            opacity: 1;
-        }
-
-        #tags-container {
+        .toggle-row {
             display: flex;
-            flex-wrap: wrap;
-            gap: 2px;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 10px;
+            background: var(--sidebar);
+            border: 1px solid var(--border);
+            border-radius: 8px;
             margin-bottom: 12px;
-            min-height: 24px;
         }
+
+        .toggle-row label { margin-bottom: 0; color: var(--text); cursor: pointer; }
+
+        .toggle-switch { position: relative; width: 34px; height: 19px; }
+        .toggle-switch input { opacity: 0; width: 0; height: 0; margin: 0; }
+        .toggle-slider {
+            position: absolute; inset: 0;
+            background: var(--surface);
+            border-radius: 999px;
+            transition: 0.18s;
+            cursor: pointer;
+        }
+        .toggle-slider:before {
+            content: "";
+            position: absolute;
+            height: 13px; width: 13px;
+            left: 3px; bottom: 3px;
+            background: #fff;
+            border-radius: 50%;
+            transition: 0.18s;
+        }
+        .toggle-switch input:checked + .toggle-slider { background: var(--accent); }
+        .toggle-switch input:checked + .toggle-slider:before { transform: translateX(15px); }
 
         .btn {
             width: 100%;
-            padding: 10px 16px;
+            padding: 10px 14px;
             background: var(--accent);
-            color: var(--bg);
+            color: var(--accent-fg);
             border: none;
-            border-radius: 6px;
-            font-size: 14px;
+            border-radius: 9px;
+            font-size: 13.5px;
             font-weight: 600;
             cursor: pointer;
-            transition: background 0.15s;
+            transition: opacity 0.15s, background 0.15s;
         }
-
-        .btn:hover {
-            background: #89b4fa;
-        }
-
-        .btn:active {
-            background: #6a94e0;
-        }
-
-        .btn:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
+        .btn:hover { background: var(--accent-hover); }
+        .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
         .footer {
             margin-top: 12px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            font-size: 10px;
-            color: var(--text-dim);
+            font-size: 11px;
+            color: var(--text-muted);
         }
-
-        .footer .mode {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .footer .mode-indicator {
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-            background: var(--success);
-        }
-
-        .footer .mode-indicator.offline {
-            background: var(--error);
-        }
-
-        /* Toggle switch */
-        .toggle-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 12px;
-        }
-
-        .toggle-row label {
-            margin-bottom: 0;
-            cursor: pointer;
-        }
-
-        .toggle-switch {
-            position: relative;
-            width: 36px;
-            height: 20px;
-        }
-
-        .toggle-switch input {
-            opacity: 0;
-            width: 0;
-            height: 0;
-        }
-
-        .toggle-slider {
-            position: absolute;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background: var(--surface2);
-            border-radius: 10px;
-            transition: 0.2s;
-            cursor: pointer;
-        }
-
-        .toggle-slider:before {
-            content: "";
-            position: absolute;
-            height: 14px;
-            width: 14px;
-            left: 3px;
-            bottom: 3px;
-            background: var(--text);
-            border-radius: 50%;
-            transition: 0.2s;
-        }
-
-        .toggle-switch input:checked + .toggle-slider {
-            background: var(--accent);
-        }
-
-        .toggle-switch input:checked + .toggle-slider:before {
-            transform: translateX(16px);
-        }
+        .mode { display: flex; align-items: center; gap: 5px; }
+        .mode-indicator { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+        .mode-indicator.offline { background: var(--error); }
     </style>
 </head>
 <body>
     <div class="header">
-        <h1>⛏️ WebForge</h1>
-        <span class="version">v0.1.0</span>
+        <div class="brand">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                <defs>
+                    <linearGradient id="g" x1="0" y1="0" x2="24" y2="24">
+                        <stop offset="0%" stop-color="#5b6ee1" />
+                        <stop offset="100%" stop-color="#28326b" />
+                    </linearGradient>
+                </defs>
+                <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#g)" />
+                <path d="M8.5 8.5L5.2 12L8.5 15.5" stroke="#f5b971" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M15.5 8.5L18.8 12L15.5 15.5" stroke="#f5b971" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M13.2 7.5L10.8 16.5" stroke="#eef2ff" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <h1>WebForge</h1>
+        </div>
+        <span id="vault-badge" class="vault-badge" style="display:none"></span>
     </div>
 
-    <div id="status" class="status connected">✅ 已连接到 WebForge 桌面应用</div>
+    <div id="status" class="status"></div>
 
-    <label for="title">标题</label>
-    <input type="text" id="title" placeholder="页面标题..." />
+    <label for="title">页面标题</label>
+    <input type="text" id="title" placeholder="页面标题…" />
 
-    <label for="tags-input">标签（用 Enter 或逗号分隔）</label>
-    <div class="tag-row">
-        <input type="text" id="tags-input" placeholder="输入标签..." />
-    </div>
+    <label for="folder">保存到文件夹</label>
+    <select id="folder">
+        <option value="">Vault 根目录</option>
+    </select>
+
+    <label for="tags-input">标签（按 Enter 或逗号添加）</label>
+    <input type="text" id="tags-input" placeholder="输入标签…" />
     <div id="tags-container"></div>
 
     <label for="description">备注</label>
-    <textarea id="description" placeholder="可选的备注..." rows="2"></textarea>
+    <textarea id="description" placeholder="可选备注…" rows="2"></textarea>
 
     <div class="toggle-row">
-        <label for="inline-css">内联 CSS 和图片（推荐）</label>
+        <label for="inline-css">内联 CSS 与图片（推荐离线保存）</label>
         <label class="toggle-switch">
             <input type="checkbox" id="inline-css" checked />
             <span class="toggle-slider"></span>
         </label>
     </div>
 
-    <button id="save-btn" class="btn">💾 保存到 WebForge</button>
+    <button id="save-btn" class="btn">保存到 WebForge</button>
 
     <div class="footer">
         <div class="mode">
-            <span class="mode-indicator" id="mode-indicator"></span>
-            <span id="mode-text">检测中...</span>
+            <span class="mode-indicator offline" id="mode-indicator"></span>
+            <span id="mode-text">检测中…</span>
         </div>
-        <span>WebForge Collector</span>
+        <span>Collector v0.2</span>
     </div>
 
     <script src="popup.js"></script>

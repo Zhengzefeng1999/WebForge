@@ -1,0 +1,516 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  FolderOpen,
+  GitBranch,
+  History,
+  Minus,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Square,
+  Copy,
+  Terminal,
+  X,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  AlertTriangle,
+  FolderRoot,
+} from 'lucide-react';
+import { THEMES, type ThemeDefinition } from '../themes';
+import type { GitOverview, VaultSnapshot } from '../types';
+import { postNative } from '../api';
+
+interface TitleBarProps {
+  vault: VaultSnapshot;
+  git: GitOverview | null;
+  recentVaults: string[];
+  activeTheme: ThemeDefinition;
+  sidebarCollapsed: boolean;
+  terminalOpen: boolean;
+  isMaximized: boolean;
+  isSyncing: boolean;
+  onToggleSidebar: () => void;
+  onPickVault: () => void;
+  onOpenVault: (path: string) => void;
+  onRevealVault: () => void;
+  onOpenCommandPalette: () => void;
+  onSelectTheme: (themeId: string) => void;
+  onToggleTerminal: () => void;
+  onOpenGitModal: (tab: 'changes' | 'history' | 'config') => void;
+  onGitPull: () => void;
+  onGitPush: () => void;
+}
+
+export const TitleBar: React.FC<TitleBarProps> = ({
+  vault,
+  git,
+  recentVaults,
+  activeTheme,
+  sidebarCollapsed,
+  terminalOpen,
+  isMaximized,
+  isSyncing,
+  onToggleSidebar,
+  onPickVault,
+  onOpenVault,
+  onRevealVault,
+  onOpenCommandPalette,
+  onSelectTheme,
+  onToggleTerminal,
+  onOpenGitModal,
+  onGitPull,
+  onGitPush,
+}) => {
+  const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [gitMenuOpen, setGitMenuOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setVaultMenuOpen(false);
+        setThemeMenuOpen(false);
+        setGitMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocClick);
+    return () => window.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const handleTitleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, [data-no-drag="true"]')) return;
+    if (e.detail === 2) {
+      postNative({ type: 'window:toggle-maximize' });
+    } else {
+      postNative({ type: 'window:drag' });
+    }
+  };
+
+  const dirtyCount = git?.changes.length ?? 0;
+  const hasConflicts = git?.hasConflicts ?? false;
+
+  return (
+    <header
+      ref={rootRef}
+      onMouseDown={handleTitleMouseDown}
+      className="relative z-40 flex h-[38px] shrink-0 items-center justify-between border-b px-2 select-none"
+      style={{
+        backgroundColor: 'var(--wf-sidebar)',
+        borderColor: 'var(--wf-border)',
+      }}
+    >
+      {/* 左侧：品牌标识 + 侧栏折叠 + Vault 切换器 */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title={sidebarCollapsed ? '展开侧边栏 (Ctrl+B)' : '收起侧边栏 (Ctrl+B)'}
+          className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+          style={{ color: 'var(--wf-text-dim)' }}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+        </button>
+
+        {/* 自定义矢量徽标 */}
+        <div className="flex items-center gap-1.5 pl-0.5">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" className="shrink-0">
+            <defs>
+              <linearGradient id="wf-logo-grad" x1="0" y1="0" x2="24" y2="24">
+                <stop offset="0%" stopColor="#5b6ee1" />
+                <stop offset="100%" stopColor="#28326b" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#wf-logo-grad)" />
+            <path d="M8.5 8.5L5.2 12L8.5 15.5" stroke="#f5b971" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M15.5 8.5L18.8 12L15.5 15.5" stroke="#f5b971" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M13.2 7.5L10.8 16.5" stroke="#eef2ff" strokeWidth="1.7" strokeLinecap="round" />
+          </svg>
+          <span className="text-[12.5px] font-semibold tracking-tight" style={{ color: 'var(--wf-text)' }}>
+            WebForge
+          </span>
+        </div>
+
+        <span className="text-[11px] opacity-30" style={{ color: 'var(--wf-text-dim)' }}>/</span>
+
+        {/* Vault 切换胶囊 */}
+        <div className="relative" data-no-drag="true">
+          <button
+            type="button"
+            onClick={() => {
+              setVaultMenuOpen((v) => !v);
+              setThemeMenuOpen(false);
+              setGitMenuOpen(false);
+            }}
+            className="flex max-w-[210px] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)]"
+            style={{ color: vault.isOpen ? 'var(--wf-text)' : 'var(--wf-text-dim)' }}
+            title={vault.isOpen ? vault.vaultPath : '点击打开 Vault 文件夹'}
+          >
+            <span className="truncate">{vault.isOpen ? vault.vaultName : '选择 Vault...'}</span>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+          </button>
+
+          {vaultMenuOpen && (
+            <div
+              className="wf-animate-pop absolute top-full left-0 mt-1.5 w-72 overflow-hidden rounded-xl border p-1.5 shadow-2xl"
+              style={{
+                backgroundColor: 'var(--wf-surface)',
+                borderColor: 'var(--wf-border-strong)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setVaultMenuOpen(false);
+                  onPickVault();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--wf-hover)]"
+              >
+                <FolderOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--wf-accent)' }} />
+                <span className="flex-1 font-medium">打开其他 Vault 文件夹…</span>
+                <kbd className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>Ctrl+O</kbd>
+              </button>
+
+              {vault.isOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    onRevealVault();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
+                  style={{ color: 'var(--wf-text-dim)' }}
+                >
+                  <FolderRoot className="h-3.5 w-3.5 shrink-0" />
+                  <span>在资源管理器中打开目录</span>
+                </button>
+              )}
+
+              {recentVaults.length > 0 && (
+                <>
+                  <div className="my-1.5 border-t" style={{ borderColor: 'var(--wf-border)' }} />
+                  <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
+                    最近打开的 Vault
+                  </div>
+                  <div className="max-h-48 overflow-y-auto">
+                    {recentVaults.map((vp) => {
+                      const active = vault.isOpen && vault.vaultPath.toLowerCase() === vp.toLowerCase();
+                      const shortName = vp.split(/[\\/]/).filter(Boolean).pop() || vp;
+                      return (
+                        <button
+                          key={vp}
+                          type="button"
+                          onClick={() => {
+                            setVaultMenuOpen(false);
+                            if (!active) onOpenVault(vp);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--wf-hover)]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[12px] font-medium" style={{ color: active ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
+                              {shortName}
+                            </div>
+                            <div className="truncate text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                              {vp}
+                            </div>
+                          </div>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 中间：Spotlight 命令面板入口 */}
+      <div className="mx-3 flex max-w-[420px] flex-1 justify-center">
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="flex h-[26px] w-full max-w-[360px] items-center justify-between gap-2 rounded-lg border px-2.5 text-[12px] transition-all hover:border-[var(--wf-border-strong)]"
+          style={{
+            backgroundColor: 'var(--wf-bg)',
+            borderColor: 'var(--wf-border)',
+            color: 'var(--wf-text-muted)',
+          }}
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">搜索页面、正文内容或命令…</span>
+          </span>
+          <kbd
+            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+            style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
+          >
+            Ctrl K
+          </kbd>
+        </button>
+      </div>
+
+      {/* 右侧：Git 同步胶囊 + 主题选择器 + 终端开关 + 原生窗口按钮 */}
+      <div className="flex shrink-0 items-center gap-1">
+        {/* Git 同步胶囊 */}
+        {vault.isOpen && (
+          <div className="relative" data-no-drag="true">
+            <button
+              type="button"
+              onClick={() => {
+                setGitMenuOpen((v) => !v);
+                setThemeMenuOpen(false);
+                setVaultMenuOpen(false);
+              }}
+              className="flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors hover:bg-[var(--wf-hover)]"
+              style={{
+                borderColor: hasConflicts ? 'var(--wf-error)' : 'var(--wf-border)',
+                color: hasConflicts ? 'var(--wf-error)' : 'var(--wf-text-dim)',
+                backgroundColor: hasConflicts ? 'color-mix(in srgb, var(--wf-error) 10%, transparent)' : 'transparent',
+              }}
+              title="Git 同步与版本历史"
+            >
+              {hasConflicts ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              ) : (
+                <GitBranch className="h-3.5 w-3.5" style={{ color: git?.isConfigured ? 'var(--wf-accent)' : 'var(--wf-text-muted)' }} />
+              )}
+              <span className="max-w-[90px] truncate">
+                {git?.isConfigured ? git.currentBranch || git.branch : 'Git 未配置'}
+              </span>
+              {dirtyCount > 0 && (
+                <span
+                  className="rounded-full px-1.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--wf-warning) 22%, transparent)',
+                    color: 'var(--wf-warning)',
+                  }}
+                >
+                  {dirtyCount}
+                </span>
+              )}
+              {isSyncing && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: 'var(--wf-accent)' }} />
+              )}
+            </button>
+
+            {gitMenuOpen && (
+              <div
+                className="wf-animate-pop absolute top-full right-0 mt-1.5 w-60 overflow-hidden rounded-xl border p-1.5 shadow-2xl"
+                style={{
+                  backgroundColor: 'var(--wf-surface)',
+                  borderColor: 'var(--wf-border-strong)',
+                }}
+              >
+                <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
+                  <span>Git 同步</span>
+                  <span style={{ color: git?.isConfigured ? 'var(--wf-success)' : 'var(--wf-text-muted)' }}>
+                    {git?.isConfigured ? '已关联远端' : '未配置'}
+                  </span>
+                </div>
+
+                {git?.isConfigured && (
+                  <div className="mb-1 grid grid-cols-2 gap-1 px-1">
+                    <button
+                      type="button"
+                      disabled={isSyncing}
+                      onClick={() => {
+                        setGitMenuOpen(false);
+                        onGitPull();
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)] disabled:opacity-50"
+                      style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
+                    >
+                      <ArrowDownToLine className="h-3.5 w-3.5" style={{ color: 'var(--wf-accent)' }} />
+                      Pull
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncing}
+                      onClick={() => {
+                        setGitMenuOpen(false);
+                        onGitPush();
+                      }}
+                      className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)] disabled:opacity-50"
+                      style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
+                    >
+                      <ArrowUpFromLine className="h-3.5 w-3.5" style={{ color: 'var(--wf-success)' }} />
+                      Push
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGitMenuOpen(false);
+                    onOpenGitModal('changes');
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <GitBranch className="h-3.5 w-3.5" style={{ color: 'var(--wf-warning)' }} />
+                    查看变更与提交
+                  </span>
+                  <span className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                    {dirtyCount > 0 ? `${dirtyCount} 项` : '干净'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGitMenuOpen(false);
+                    onOpenGitModal('history');
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
+                >
+                  <span className="flex items-center gap-2">
+                    <History className="h-3.5 w-3.5" style={{ color: 'var(--wf-accent-2)' }} />
+                    提交历史与 Diff
+                  </span>
+                  <kbd className="text-[10px]" style={{ color: 'var(--wf-text-muted)' }}>Ctrl+Shift+H</kbd>
+                </button>
+
+                <div className="my-1 border-t" style={{ borderColor: 'var(--wf-border)' }} />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGitMenuOpen(false);
+                    onOpenGitModal('config');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
+                  style={{ color: 'var(--wf-text-dim)' }}
+                >
+                  配置远程仓库与 Token…
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 主题调色板 Popover */}
+        <div className="relative" data-no-drag="true">
+          <button
+            type="button"
+            onClick={() => {
+              setThemeMenuOpen((v) => !v);
+              setVaultMenuOpen(false);
+              setGitMenuOpen(false);
+            }}
+            title={`切换主题（当前：${activeTheme.name}）`}
+            className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+            style={{ color: 'var(--wf-text-dim)' }}
+          >
+            <Palette className="h-4 w-4" />
+          </button>
+
+          {themeMenuOpen && (
+            <div
+              className="wf-animate-pop absolute top-full right-0 mt-1.5 w-64 overflow-hidden rounded-xl border p-2 shadow-2xl"
+              style={{
+                backgroundColor: 'var(--wf-surface)',
+                borderColor: 'var(--wf-border-strong)',
+              }}
+            >
+              <div className="mb-1.5 px-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
+                界面主题 (8 套配色)
+              </div>
+              <div className="space-y-0.5">
+                {THEMES.map((t) => {
+                  const selected = t.id === activeTheme.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectTheme(t.id);
+                        setThemeMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{ backgroundColor: selected ? 'var(--wf-accent-soft)' : 'transparent' }}
+                    >
+                      <div className="flex shrink-0 items-center -space-x-1">
+                        {t.swatches.map((hex, i) => (
+                          <span
+                            key={i}
+                            className="h-3.5 w-3.5 rounded-full border"
+                            style={{ backgroundColor: hex, borderColor: 'rgba(255,255,255,0.22)' }}
+                          />
+                        ))}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-medium" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
+                          {t.name}
+                        </div>
+                        <div className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                          {t.subtitle}
+                        </div>
+                      </div>
+                      {selected && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 终端面板切换 */}
+        <button
+          type="button"
+          onClick={onToggleTerminal}
+          title="切换集成终端 (Ctrl+`)"
+          className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+          style={{
+            color: terminalOpen ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
+            backgroundColor: terminalOpen ? 'var(--wf-accent-soft)' : 'transparent',
+          }}
+        >
+          <Terminal className="h-4 w-4" />
+        </button>
+
+        {/* 分隔竖线 */}
+        <div className="mx-1 h-4 w-[1px]" style={{ backgroundColor: 'var(--wf-border)' }} />
+
+        {/* 原生 Windows 窗口控制按钮 */}
+        <div className="flex items-center -mr-2">
+          <button
+            type="button"
+            onClick={() => postNative({ type: 'window:minimize' })}
+            title="最小化"
+            className="flex h-[38px] w-[42px] items-center justify-center transition-colors hover:bg-[var(--wf-hover)]"
+            style={{ color: 'var(--wf-text-dim)' }}
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => postNative({ type: 'window:toggle-maximize' })}
+            title={isMaximized ? '还原' : '最大化'}
+            className="flex h-[38px] w-[42px] items-center justify-center transition-colors hover:bg-[var(--wf-hover)]"
+            style={{ color: 'var(--wf-text-dim)' }}
+          >
+            {isMaximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => postNative({ type: 'window:close' })}
+            title="关闭"
+            className="flex h-[38px] w-[42px] items-center justify-center transition-colors hover:bg-[#e81123] hover:text-white"
+            style={{ color: 'var(--wf-text-dim)' }}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+};

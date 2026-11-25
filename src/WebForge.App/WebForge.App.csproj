@@ -18,6 +18,9 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
+    <Version>3.0.0</Version>
+    <Product>WebForge</Product>
+    <Authors>Zhengzefeng</Authors>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,7 +29,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-    <PackageReference Include="HtmlAgilityPack" Version="1.11.72" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>
 
@@ -34,22 +36,13 @@
     <ProjectReference Include="..\WebForge.Core\WebForge.Core.csproj" />
   </ItemGroup>
 
-  <!-- 应用图标：exe 图标（ApplicationIcon）+ 窗口/标题栏图标（WPF Resource） -->
   <ItemGroup>
     <Resource Include="app.ico" />
   </ItemGroup>
 
-  <!-- Monaco Editor static files (bundle in single-file publish) -->
-  <!-- CopyToOutputDirectory：让 dotnet run 开发调试时编辑器也能初始化 -->
+  <!-- 现代 React + Monaco + xterm.js 前端产物，自动随单文件 exe 打包 -->
   <ItemGroup>
-    <Content Include="Resources\monaco-editor\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="Resources\monaco-editor\" />
+    <Content Include="wwwroot\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="wwwroot\" />
   </ItemGroup>
-
-  <!-- 编译前检查：Monaco Editor 是否存在 -->
-  <Target Name="CheckMonacoEditor" BeforeTargets="BeforeBuild">
-    <Error
-      Condition="!Exists('$(MSBuildProjectDirectory)\Resources\monaco-editor\min\vs\loader.js')"
-      Text="❌ Monaco Editor 未找到！请先运行 scripts\setup-monaco.bat 下载 Monaco Editor，或手动将 node_modules\monaco-editor\min 复制到 src\WebForge.App\Resources\monaco-editor\" />
-  </Target>
 
 </Project>

@@ -1,66 +1,76 @@
 using HtmlAgilityPack;
-using System.Net.Http.Headers;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace WebForge.Core.Services;
 
 /// <summary>
-/// 网页抓取 + CSS/图片内联 base64。
-/// 将外部页面转换为自包含的单个 HTML 文件。
+/// 网页抓取 + CSS/图片并行内联为自包含单文件 HTML。
+/// 支持微信公众号文章（data-src 懒加载、mmbiz 无扩展名图片、og:title 回退、Referer 防盗链、验证页检测）
+/// 以及 GBK/GB18030 中文编码自动识别。
 /// </summary>
-public class ScraperService : IDisposable
+public partial class ScraperService : IDisposable
 {
     private readonly HttpClient _http;
-    private static readonly HashSet<string> InlineableImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"];
-    private const int MaxImageBytes = 2 * 1024 * 1024; // 2MB 上限
+    private static readonly HashSet<string> InlineableImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".avif"];
+    private const int MaxImageBytes = 3 * 1024 * 1024; // 3MB 单图上限
+    private const int MaxConcurrency = 6;
+
+    [GeneratedRegex(@"url\(\s*(['""]?)(?!data:|https?:|//|#)([^)'""]+)\1\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex CssUrlRegex();
+
+    [GeneratedRegex(@"charset\s*=\s*['""]?([a-zA-Z0-9\-_]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex CharsetRegex();
+
+    static ScraperService()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    }
 
     public ScraperService()
     {
         var handler = new HttpClientHandler
         {
             AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 5,
+            MaxAutomaticRedirections = 8,
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
         };
         _http = new HttpClient(handler);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        _http.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        _http.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN,zh;q=0.9,en;q=0.8");
         _http.Timeout = TimeSpan.FromSeconds(30);
     }
 
     /// <summary>
-    /// 抓取指定 URL 的网页，返回内联 CSS 和图片后的完整 HTML。
+    /// 抓取指定 URL 的网页，并行内联 CSS 和图片为完整 HTML。
     /// </summary>
-    public async Task<ScrapeResult> ScrapeAsync(string url)
+    public async Task<ScrapeResult> ScrapeAsync(string url, CancellationToken ct = default)
     {
         try
         {
-            var response = await _http.GetAsync(url);
+            using var response = await _http.GetAsync(url, ct);
             response.EnsureSuccessStatusCode();
 
-            var html = await response.Content.ReadAsStringAsync();
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            var html = DecodeHtmlBytes(bytes, response.Content.Headers.ContentType?.CharSet);
 
-            // 微信公众号反爬验证页/登录墙检测（页面有内容但可能不完整）
+            // 微信公众号反爬验证页/登录墙检测
             string? warning = null;
             if (html.Contains("环境异常") || html.Contains("请在微信客户端打开链接"))
-                warning = "目标页面疑似返回微信验证页，内容可能不完整";
+                warning = "目标页面疑似返回微信验证页，内容可能不完整；可尝试用浏览器扩展直接保存当前已打开页面";
 
-            // 确定基础 URI（处理 <base> 标签和重定向后的最终 URL）
             var baseUri = response.RequestMessage?.RequestUri ?? new Uri(url);
 
             var doc = new HtmlDocument();
             doc.LoadHtml(html);
 
-            // 1. 内联外部 CSS（<link rel="stylesheet">）
-            await InlineStylesheetsAsync(doc, baseUri);
+            var stylesInlined = await InlineStylesheetsAsync(doc, baseUri, ct);
+            var imagesInlined = await InlineImagesAsync(doc, baseUri, ct);
 
-            // 2. 内联图片（<img src="...">）
-            await InlineImagesAsync(doc, baseUri);
-
-            // 3. 移除可能有害的脚本（可选，保留但标记）
-            // 默认不移除 — 用户保存的页面保留交互行为
-
-            // 4. 添加 base 标签确保相对路径在本地打开时不崩
+            // 添加 base 标签确保未内联的相对路径在本地打开时不崩
             if (doc.DocumentNode.SelectSingleNode("//base") == null)
             {
                 var head = doc.DocumentNode.SelectSingleNode("//head");
@@ -72,7 +82,6 @@ public class ScraperService : IDisposable
                 }
             }
 
-            // 先提取标题（ExtractTitle 会顺带回填空 <title>，必须在序列化之前调用）
             var title = ExtractTitle(doc);
 
             return new ScrapeResult
@@ -82,6 +91,8 @@ public class ScraperService : IDisposable
                 Title = title,
                 SourceUrl = url,
                 Warning = warning,
+                InlinedStylesheets = stylesInlined,
+                InlinedImages = imagesInlined,
             };
         }
         catch (Exception ex)
@@ -98,77 +109,112 @@ public class ScraperService : IDisposable
     }
 
     /// <summary>
-    /// 处理浏览器扩展提交的 HTML 中的资源内联标记：
-    /// 1. 带 data-webforge-inline 属性的 <link>（扩展因跨域无法自己抓 CSS，只打了标记）→ 下载并替换为 <style>
-    /// 2. 仍是外链的 <img>（扩展 canvas 转 data URI 失败的那些）→ 桌面端下载内联
-    /// 返回处理后的 HTML；失败项保持原样，不抛异常。
+    /// 处理浏览器扩展提交的 HTML 中的资源内联标记（并行下载）。
     /// </summary>
-    public async Task<string> InlineMarkedAsync(string html, Uri baseUri)
+    public async Task<string> InlineMarkedAsync(string html, Uri baseUri, CancellationToken ct = default)
     {
         var doc = new HtmlDocument();
         doc.LoadHtml(html);
 
-        // 1. 扩展标记的样式表
         var marked = doc.DocumentNode.SelectNodes("//link[@data-webforge-inline]")?.ToList() ?? [];
-        foreach (var link in marked)
+        using var sem = new SemaphoreSlim(MaxConcurrency);
+
+        var cssTasks = marked.Select(async link =>
         {
             var href = link.GetAttributeValue("data-webforge-inline", "");
             link.Attributes.Remove("data-webforge-inline");
-            if (string.IsNullOrWhiteSpace(href)) continue;
+            if (string.IsNullOrWhiteSpace(href)) return (link, css: (string?)null, cssUri: (Uri?)null);
 
+            var cssUri = ResolveUri(href, baseUri);
+            if (cssUri == null) return (link, css: (string?)null, cssUri: (Uri?)null);
+
+            await sem.WaitAsync(ct);
             try
             {
-                var cssUri = ResolveUri(href, baseUri);
-                if (cssUri == null) continue;
-                var css = await _http.GetStringAsync(cssUri);
-                var styleNode = doc.CreateElement("style");
-                styleNode.InnerHtml = css;
-                link.ParentNode?.ReplaceChild(styleNode, link);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(12));
+                var css = await FetchTextWithRefererAsync(cssUri, baseUri, cts.Token);
+                return (link, css: (string?)css, cssUri: (Uri?)cssUri);
             }
             catch
             {
-                // 下载失败：保留原始 <link>
+                return (link, css: (string?)null, cssUri: (Uri?)null);
             }
+            finally
+            {
+                sem.Release();
+            }
+        }).ToList();
+
+        var cssResults = await Task.WhenAll(cssTasks);
+        foreach (var (link, css, cssUri) in cssResults)
+        {
+            if (css == null || cssUri == null) continue;
+            var rewrittenCss = RewriteCssUrls(css, cssUri);
+            var styleNode = doc.CreateElement("style");
+            styleNode.InnerHtml = rewrittenCss;
+            link.ParentNode?.ReplaceChild(styleNode, link);
         }
 
-        // 2. 仍是外链的图片（懒加载 data-src 同样处理）
-        await InlineImagesAsync(doc, baseUri);
-
+        await InlineImagesAsync(doc, baseUri, ct);
         return doc.DocumentNode.OuterHtml;
     }
 
-    private async Task InlineStylesheetsAsync(HtmlDocument doc, Uri baseUri)
+    private async Task<int> InlineStylesheetsAsync(HtmlDocument doc, Uri baseUri, CancellationToken ct)
     {
         var links = doc.DocumentNode.SelectNodes("//link[@rel='stylesheet']")?.ToList() ?? [];
-        foreach (var link in links)
+        if (links.Count == 0) return 0;
+
+        using var sem = new SemaphoreSlim(MaxConcurrency);
+        var tasks = links.Select(async link =>
         {
             var href = link.GetAttributeValue("href", "");
-            if (string.IsNullOrWhiteSpace(href)) continue;
+            if (string.IsNullOrWhiteSpace(href)) return (link, css: (string?)null, cssUri: (Uri?)null);
 
+            var cssUri = ResolveUri(href, baseUri);
+            if (cssUri == null) return (link, css: (string?)null, cssUri: (Uri?)null);
+
+            await sem.WaitAsync(ct);
             try
             {
-                var cssUri = ResolveUri(href, baseUri);
-                if (cssUri == null) continue;
-
-                var css = await _http.GetStringAsync(cssUri);
-                var styleNode = doc.CreateElement("style");
-                styleNode.InnerHtml = css;
-                link.ParentNode?.ReplaceChild(styleNode, link);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(12));
+                var css = await FetchTextWithRefererAsync(cssUri, baseUri, cts.Token);
+                return (link, css: (string?)css, cssUri: (Uri?)cssUri);
             }
             catch
             {
-                // CSS 加载失败，保留原始 <link>
+                return (link, css: (string?)null, cssUri: (Uri?)null);
             }
+            finally
+            {
+                sem.Release();
+            }
+        }).ToList();
+
+        var results = await Task.WhenAll(tasks);
+        int count = 0;
+        foreach (var (link, css, cssUri) in results)
+        {
+            if (css == null || cssUri == null) continue;
+            var styleNode = doc.CreateElement("style");
+            styleNode.InnerHtml = RewriteCssUrls(css, cssUri);
+            link.ParentNode?.ReplaceChild(styleNode, link);
+            count++;
         }
+        return count;
     }
 
-    private async Task InlineImagesAsync(HtmlDocument doc, Uri baseUri)
+    private async Task<int> InlineImagesAsync(HtmlDocument doc, Uri baseUri, CancellationToken ct)
     {
         var images = doc.DocumentNode.SelectNodes("//img")?.ToList() ?? [];
-        foreach (var img in images)
+        if (images.Count == 0) return 0;
+
+        var cache = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        using var sem = new SemaphoreSlim(MaxConcurrency);
+
+        var tasks = images.Select(async img =>
         {
-            // 懒加载图片：微信公众号文章的图真实地址在 data-src，
-            // src 为空或是透明占位图（data:image/gif;base64,R0lGOD...）时改用 data-src
             var src = img.GetAttributeValue("src", "");
             var dataSrc = img.GetAttributeValue("data-src", "");
             if (!string.IsNullOrWhiteSpace(dataSrc) &&
@@ -177,47 +223,118 @@ public class ScraperService : IDisposable
                 src = dataSrc;
             }
 
-            if (string.IsNullOrWhiteSpace(src)) continue;
+            if (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                return (img, dataUri: (string?)null, hasDataSrc: false);
 
-            // 跳过已经是 data URI 的
-            if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
+            var imgUri = ResolveUri(src, baseUri);
+            if (imgUri == null) return (img, dataUri: (string?)null, hasDataSrc: false);
 
+            var ext = DetectImageFormat(imgUri, img);
+            var key = imgUri.AbsoluteUri;
+
+            if (cache.TryGetValue(key, out var cached))
+                return (img, dataUri: cached, hasDataSrc: !string.IsNullOrEmpty(dataSrc));
+
+            await sem.WaitAsync(ct);
             try
             {
-                var imgUri = ResolveUri(src, baseUri);
-                if (imgUri == null) continue;
+                if (cache.TryGetValue(key, out cached))
+                    return (img, dataUri: cached, hasDataSrc: !string.IsNullOrEmpty(dataSrc));
 
-                var ext = DetectImageFormat(imgUri, img);
-                if (ext == null) continue;
-
-                // 带 Referer 请求（部分 CDN 校验来源，如 mmbiz.qpic.cn）
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(12));
                 using var req = new HttpRequestMessage(HttpMethod.Get, imgUri);
                 req.Headers.Referrer = baseUri;
-                var resp = await _http.SendAsync(req);
+                using var resp = await _http.SendAsync(req, cts.Token);
                 resp.EnsureSuccessStatusCode();
-                var bytes = await resp.Content.ReadAsByteArrayAsync();
-                if (bytes.Length > MaxImageBytes) continue;
 
-                var base64 = Convert.ToBase64String(bytes);
-                img.SetAttributeValue("src", $"data:{MimeFor(ext)};base64,{base64}");
-                if (!string.IsNullOrEmpty(dataSrc))
-                    img.Attributes.Remove("data-src"); // 已内联，去掉懒加载属性
+                var mediaType = resp.Content.Headers.ContentType?.MediaType;
+                if (ext == null && (mediaType == null || !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)))
+                {
+                    cache[key] = null;
+                    return (img, dataUri: (string?)null, hasDataSrc: false);
+                }
+
+                var bytes = await resp.Content.ReadAsByteArrayAsync(cts.Token);
+                if (bytes.Length == 0 || bytes.Length > MaxImageBytes)
+                {
+                    cache[key] = null;
+                    return (img, dataUri: (string?)null, hasDataSrc: false);
+                }
+
+                var mime = !string.IsNullOrWhiteSpace(mediaType) && mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                    ? mediaType
+                    : MimeFor(ext ?? ".png");
+
+                var dataUri = $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
+                cache[key] = dataUri;
+                return (img, dataUri: (string?)dataUri, hasDataSrc: !string.IsNullOrEmpty(dataSrc));
             }
             catch
             {
-                // 图片加载失败，保留原始 src
+                cache[key] = null;
+                return (img, dataUri: (string?)null, hasDataSrc: false);
             }
+            finally
+            {
+                sem.Release();
+            }
+        }).ToList();
+
+        var results = await Task.WhenAll(tasks);
+        int count = 0;
+        foreach (var (img, dataUri, hasDataSrc) in results)
+        {
+            if (dataUri == null) continue;
+            img.SetAttributeValue("src", dataUri);
+            if (hasDataSrc) img.Attributes.Remove("data-src");
+            count++;
         }
+        return count;
     }
 
-    /// <summary>
-    /// 从 URL/元素推断图片格式，依次尝试：
-    /// 1. 路径扩展名（png/jpg/...）
-    /// 2. ?wx_fmt= 查询参数（微信公众号 mmbiz 图片）
-    /// 3. 路径中 /mmbiz_jpg/ 等段（mmbiz 无扩展名 URL）
-    /// 4. &lt;img&gt; 的 data-type 属性（如 data-type="gif"）
-    /// 返回如 ".png" 的扩展名，无法识别返回 null。
-    /// </summary>
+    private async Task<string> FetchTextWithRefererAsync(Uri targetUri, Uri referer, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, targetUri);
+        req.Headers.Referrer = referer;
+        using var resp = await _http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+        return DecodeHtmlBytes(bytes, resp.Content.Headers.ContentType?.CharSet);
+    }
+
+    private static string RewriteCssUrls(string css, Uri cssBaseUri)
+    {
+        return CssUrlRegex().Replace(css, m =>
+        {
+            var quote = m.Groups[1].Value;
+            var rawUrl = m.Groups[2].Value.Trim();
+            var resolved = ResolveUri(rawUrl, cssBaseUri);
+            return resolved != null ? $"url({quote}{resolved.AbsoluteUri}{quote})" : m.Value;
+        });
+    }
+
+    private static string DecodeHtmlBytes(byte[] bytes, string? headerCharset)
+    {
+        if (!string.IsNullOrWhiteSpace(headerCharset))
+        {
+            try { return Encoding.GetEncoding(headerCharset.Trim('"', '\'', ' ')).GetString(bytes); }
+            catch { }
+        }
+
+        // 从前 4KB 嗅探 <meta charset="...">
+        var probeLen = Math.Min(bytes.Length, 4096);
+        var asciiHead = Encoding.ASCII.GetString(bytes, 0, probeLen);
+        var m = CharsetRegex().Match(asciiHead);
+        if (m.Success)
+        {
+            try { return Encoding.GetEncoding(m.Groups[1].Value).GetString(bytes); }
+            catch { }
+        }
+
+        return Encoding.UTF8.GetString(bytes);
+    }
+
     private static string? DetectImageFormat(Uri uri, HtmlNode img)
     {
         var ext = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
@@ -245,6 +362,7 @@ public class ScraperService : IDisposable
         ".webp" => "image/webp",
         ".svg" => "image/svg+xml",
         ".ico" => "image/x-icon",
+        ".avif" => "image/avif",
         _ => "image/png",
     };
 
@@ -259,7 +377,6 @@ public class ScraperService : IDisposable
 
     private static string ExtractTitle(HtmlDocument doc)
     {
-        // 回退链：<title> → og:title（微信公众号的 <title> 常为空，标题在 og:title）
         var titleNode = doc.DocumentNode.SelectSingleNode("//title");
         var title = titleNode?.InnerText?.Trim();
 
@@ -272,17 +389,13 @@ public class ScraperService : IDisposable
         if (string.IsNullOrEmpty(title))
             return "未命名页面";
 
-        // 回填空 <title>，让浏览器标签页有标题
         if (titleNode != null && string.IsNullOrWhiteSpace(titleNode.InnerText))
             titleNode.InnerHtml = System.Net.WebUtility.HtmlEncode(title);
 
         return title;
     }
 
-    public void Dispose()
-    {
-        _http.Dispose();
-    }
+    public void Dispose() => _http.Dispose();
 }
 
 public record ScrapeResult
@@ -293,4 +406,6 @@ public record ScrapeResult
     public string SourceUrl { get; init; } = "";
     public string? Error { get; init; }
     public string? Warning { get; init; }
+    public int InlinedStylesheets { get; init; }
+    public int InlinedImages { get; init; }
 }

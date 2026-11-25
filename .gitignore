@@ -14,8 +14,12 @@ obj/
 # NuGet
 *.nupkg
 
-# Monaco Editor（单独下载，不纳入仓库）
+# 前端构建产物与依赖（由 scripts/build.ps1 或 npm run build 生成）
 src/WebForge.App/Resources/monaco-editor/
+src/WebForge.App/wwwroot/
+src/WebForge.Frontend/node_modules/
+src/WebForge.Frontend/dist/
+*.tsbuildinfo
 
 # 发布输出
 publish/

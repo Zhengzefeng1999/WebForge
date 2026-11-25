@@ -6,6 +6,7 @@ namespace WebForge.Core.Models;
 public class GitStatusEntry
 {
     public string FilePath { get; init; } = "";
-    public string Status { get; init; } = ""; // Added, Modified, Deleted, Conflicted
+    public string Status { get; init; } = "";
+    public string StatusCode { get; init; } = "M"; // M, A, D, R, ?, U
     public string DisplayText => $"[{Status}] {FilePath}";
 }

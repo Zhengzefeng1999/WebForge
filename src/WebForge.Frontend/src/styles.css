@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  --wf-bg: #161722;
+  --wf-sidebar: #1b1d2b;
+  --wf-surface: #222639;
+  --wf-surface-2: #2b3048;
+  --wf-hover: rgba(122, 162, 247, 0.11);
+  --wf-border: rgba(130, 148, 200, 0.14);
+  --wf-border-strong: rgba(130, 148, 200, 0.28);
+  --wf-text: #d5dcf7;
+  --wf-text-dim: #8e98bf;
+  --wf-text-muted: #5b6489;
+  --wf-accent: #7aa2f7;
+  --wf-accent-hover: #92b4ff;
+  --wf-accent-fg: #0f1320;
+  --wf-accent-soft: rgba(122, 162, 247, 0.16);
+  --wf-accent-2: #bb9af7;
+  --wf-success: #9ece6a;
+  --wf-warning: #e0af68;
+  --wf-error: #f7768e;
+  --wf-font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --wf-font-mono: 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--wf-bg);
+  color: var(--wf-text);
+  font-family: var(--wf-font-sans);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+/* 优雅极细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--wf-text-muted) 45%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--wf-text-dim) 65%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 精致交互动效 */
+@keyframes wf-fade-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes wf-slide-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.wf-animate-pop {
+  animation: wf-fade-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.wf-animate-toast {
+  animation: wf-slide-up 180ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+/* Diff 代码高亮辅助 */
+.wf-diff-add {
+  background: color-mix(in srgb, var(--wf-success) 14%, transparent);
+  color: var(--wf-success);
+}
+.wf-diff-del {
+  background: color-mix(in srgb, var(--wf-error) 14%, transparent);
+  color: var(--wf-error);
+}
+.wf-diff-hunk {
+  background: color-mix(in srgb, var(--wf-accent) 12%, transparent);
+  color: var(--wf-accent);
+}
+
+/* xterm 融入背景 */
+.xterm {
+  padding: 6px 10px;
+}
+.xterm-viewport::-webkit-scrollbar {
+  width: 6px;
+}
