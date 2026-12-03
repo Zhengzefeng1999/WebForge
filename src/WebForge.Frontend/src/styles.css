@@ -9,16 +9,17 @@
   --wf-border: rgba(130, 148, 200, 0.14);
   --wf-border-strong: rgba(130, 148, 200, 0.28);
   --wf-text: #d5dcf7;
-  --wf-text-dim: #8e98bf;
-  --wf-text-muted: #5b6489;
-  --wf-accent: #7aa2f7;
+  --wf-text-dim: #aab3d6;
+  --wf-text-muted: #a6b2d8;
+  --wf-accent: #95b5ff;
   --wf-accent-hover: #92b4ff;
   --wf-accent-fg: #0f1320;
   --wf-accent-soft: rgba(122, 162, 247, 0.16);
-  --wf-accent-2: #bb9af7;
+  --wf-accent-2: #c7aaf8;
   --wf-success: #9ece6a;
   --wf-warning: #e0af68;
-  --wf-error: #f7768e;
+  --wf-error: #fba1b1;
+  --wf-error-fg: #161722;
   --wf-font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
   --wf-font-mono: 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
 }
@@ -37,11 +38,32 @@ body,
   background-color: var(--wf-bg);
   color: var(--wf-text);
   font-family: var(--wf-font-sans);
-  font-size: 13px;
+  font-size: 14px;
   overflow: hidden;
 }
 
-/* 优雅极细滚动条 */
+
+:root[data-mode="dark"] {
+  color-scheme: dark;
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+}
+
+:where(button, summary, input, select, textarea, [role="treeitem"]):focus-visible {
+  outline: 2px solid var(--wf-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-animate-pop,
+  .wf-animate-toast {
+    animation: none;
+  }
+}
+
+/* 滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

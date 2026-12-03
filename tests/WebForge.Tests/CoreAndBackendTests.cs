@@ -12,6 +12,7 @@ using Xunit;
 
 namespace WebForge.Tests;
 
+[Collection("Local backend")]
 public class CoreAndBackendTests : IDisposable
 {
     private readonly string _tempRoot;

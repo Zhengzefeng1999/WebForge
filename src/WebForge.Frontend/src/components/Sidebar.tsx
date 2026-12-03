@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
+  Ellipsis,
   ExternalLink,
   FileCode2,
   FilePlus2,
@@ -35,12 +36,15 @@ interface SidebarProps {
   selectedNodePath: string | null;
   selectedTag: string | null;
   searchScope: string | null;
+  contentRevision: number;
+  searchTextRequest?: { query: string };
   onTabChange: (tab: SidebarTab) => void;
   onSelectNode: (node: VaultTreeNode) => void;
   onOpenFile: (path: string) => void;
   onCreateFile: (folder: string) => void;
   onCreateFolder: (parentFolder: string) => void;
   onOpenScrape: (folder: string) => void;
+  onImport: (targetFolder?: string) => void;
   onRefresh: () => void;
   onRenameInline: (fromPath: string, newBaseName: string, isDirectory: boolean) => Promise<void>;
   onMoveNode: (fromPath: string, targetFolder: string) => Promise<void>;
@@ -57,6 +61,11 @@ interface SidebarProps {
   onSetRenamingPath: (path: string | null) => void;
 }
 
+type SearchOutcome = { key: string } & (
+  | { results: SearchResult[]; hasMore: boolean; error?: never }
+  | { results?: never; hasMore?: never; error: string }
+);
+
 interface ContextMenuState {
   x: number;
   y: number;
@@ -71,12 +80,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedNodePath,
   selectedTag,
   searchScope,
+  contentRevision,
+  searchTextRequest,
   onTabChange,
   onSelectNode,
   onOpenFile,
   onCreateFile,
   onCreateFolder,
   onOpenScrape,
+  onImport,
   onRefresh,
   onRenameInline,
   onMoveNode,
@@ -100,20 +112,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
   const [externalDragOver, setExternalDragOver] = useState(false);
 
-  // 全文搜索状态
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const [outcome, setOutcome] = useState<SearchOutcome | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const contextAnchorRef = useRef<HTMLElement | null>(null);
+  const searchTerm = searchQuery.trim();
+  const searchKey = JSON.stringify([vault.vaultId, vault.vaultPath, contentRevision, searchScope, searchTerm, searchRetry]);
+  const visibleOutcome = outcome?.key === searchKey ? outcome : null;
+  const searchResults = visibleOutcome?.results ?? [];
+  const searching = Boolean(searchTerm && !visibleOutcome);
 
-  // 切换到搜索 tab 时自动聚焦
   useEffect(() => {
-    if (activeTab === 'search') {
-      requestAnimationFrame(() => searchInputRef.current?.focus());
-    }
-  }, [activeTab]);
+    if (activeTab !== 'search') return;
+    const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [activeTab, searchTextRequest]);
+
+  useEffect(() => {
+    if (searchTextRequest) setSearchQuery(searchTextRequest.query);
+  }, [searchTextRequest]);
 
   // 自动展开当前打开文件的祖先目录
   useEffect(() => {
@@ -154,8 +175,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        contextAnchorRef.current?.focus();
+      }
     };
+    menuRef.current?.querySelector('button')?.focus();
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', onEsc);
     return () => {
@@ -164,32 +189,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [contextMenu]);
 
-  // 防抖全文搜索
   useEffect(() => {
-    if (!vault.isOpen) return;
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setSearching(true);
+    if (!vault.isOpen || activeTab !== 'search' || !searchTerm) return;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.searchContent(q, searchScope);
-        if (!cancelled) setSearchResults(res.results);
-      } catch {
-        if (!cancelled) setSearchResults([]);
-      } finally {
-        if (!cancelled) setSearching(false);
+        const response = await api.searchContent(searchTerm, searchScope, controller.signal);
+        if (!controller.signal.aborted) {
+          setOutcome({ key: searchKey, results: response.results, hasMore: response.hasMore });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setOutcome({ key: searchKey, error: error instanceof Error ? error.message : '检索失败' });
+        }
       }
     }, 240);
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [searchQuery, searchScope, vault.isOpen, vault.fileCount]);
+  }, [activeTab, searchKey, searchScope, searchTerm, vault.isOpen]);
 
   // 前端即时过滤树（支持文件名、标题、标签筛选，自动剪枝空目录）
   const filteredTree = useMemo(() => {
@@ -221,6 +240,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return filterNodes(vault.tree);
   }, [vault.tree, treeFilter, selectedTag]);
 
+  const forceExpand = Boolean(treeFilter.trim() || selectedTag);
+  const visiblePaths = useMemo(() => {
+    const paths: string[] = [];
+    const walk = (nodes: VaultTreeNode[]) => {
+      for (const node of nodes) {
+        paths.push(node.relativePath);
+        if (node.isDirectory && (forceExpand || expandedDirs.has(node.relativePath))) walk(node.children);
+      }
+    };
+    walk(filteredTree);
+    return paths;
+  }, [expandedDirs, filteredTree, forceExpand]);
+  const focusablePath = selectedNodePath && visiblePaths.includes(selectedNodePath) ? selectedNodePath : visiblePaths[0];
+
   const activeFolderForNew = useMemo(() => {
     if (!selectedNodePath) return '';
     const findNode = (nodes: VaultTreeNode[]): VaultTreeNode | null => {
@@ -249,15 +282,76 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   };
 
-  const openContextMenu = (e: React.MouseEvent, node: VaultTreeNode | null) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const showContextMenu = (x: number, y: number, node: VaultTreeNode | null, anchor: HTMLElement) => {
     if (node) onSelectNode(node);
-    const menuW = 210;
-    const menuH = node ? (node.isDirectory ? 220 : 310) : 140;
-    const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
-    const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
-    setContextMenu({ x: Math.max(8, x), y: Math.max(44, y), node });
+    contextAnchorRef.current = anchor;
+    const menuHeight = node ? (node.isDirectory ? 250 : 350) : 180;
+    setContextMenu({
+      x: Math.max(8, Math.min(x, window.innerWidth - 218)),
+      y: Math.max(44, Math.min(y, window.innerHeight - menuHeight - 8)),
+      node,
+    });
+  };
+
+  const openContextMenu = (event: React.MouseEvent<HTMLElement>, node: VaultTreeNode | null) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (node && event.target instanceof HTMLInputElement) return;
+    const anchor = event.currentTarget;
+    if (node) anchor.focus();
+    showContextMenu(event.clientX, event.clientY, node, anchor);
+  };
+
+  const activateNode = (node: VaultTreeNode) => {
+    onSelectNode(node);
+    if (node.isDirectory) toggleDir(node.relativePath);
+    else onOpenFile(node.relativePath);
+  };
+
+  const onTreeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, node: VaultTreeNode, expanded: boolean) => {
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing) return;
+    const path = node.relativePath;
+    const index = visiblePaths.indexOf(path);
+    let nextPath: string | undefined;
+
+    switch (event.key) {
+      case 'ArrowUp':
+        nextPath = visiblePaths[index - 1];
+        break;
+      case 'ArrowDown':
+        nextPath = visiblePaths[index + 1];
+        break;
+      case 'Home':
+        nextPath = visiblePaths[0];
+        break;
+      case 'End':
+        nextPath = visiblePaths.at(-1);
+        break;
+      case 'ArrowLeft':
+        if (node.isDirectory && expanded && !forceExpand) toggleDir(path);
+        else nextPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : undefined;
+        break;
+      case 'ArrowRight':
+        if (node.isDirectory && !expanded) toggleDir(path);
+        else if (node.isDirectory) nextPath = node.children[0]?.relativePath;
+        break;
+      case 'Enter':
+      case ' ':
+        activateNode(node);
+        break;
+      case 'ContextMenu':
+      case 'F10': {
+        if (event.key === 'F10' && !event.shiftKey) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        showContextMenu(rect.left + 8, rect.bottom, node, event.currentTarget);
+        break;
+      }
+      default:
+        return;
+    }
+    event.preventDefault();
+    const rows = treeRef.current?.querySelectorAll<HTMLElement>('[data-tree-path]');
+    if (nextPath && rows) Array.from(rows).find((row) => row.dataset.treePath === nextPath)?.focus();
   };
 
   const commitInlineRename = async (node: VaultTreeNode) => {
@@ -289,19 +383,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderTreeNodes = (nodes: VaultTreeNode[], depth: number) => {
-    const forceExpand = Boolean(treeFilter.trim() || selectedTag);
-
     return nodes.map((node) => {
       const isExpanded = forceExpand || expandedDirs.has(node.relativePath);
       const isActive = !node.isDirectory && activeFilePath === node.relativePath;
       const isSelected = selectedNodePath === node.relativePath;
       const isRenaming = renamingPath === node.relativePath;
       const isDropHere = node.isDirectory && dropTargetFolder === node.relativePath;
+      const childGroup = node.isDirectory && isExpanded && node.children.length
+        ? `wf-tree-group-${encodeURIComponent(node.relativePath)}`
+        : undefined;
 
       return (
-        <div key={node.relativePath}>
+        <div key={node.relativePath} role="none">
           <div
             draggable={!isRenaming}
+            role="treeitem"
+            data-tree-path={node.relativePath}
+            tabIndex={node.relativePath === focusablePath ? 0 : -1}
+            aria-level={depth + 1}
+            aria-selected={isSelected}
+            aria-expanded={node.isDirectory ? isExpanded : undefined}
+            aria-current={isActive ? 'page' : undefined}
+            aria-owns={childGroup}
+            onFocus={(event) => {
+              if (event.target === event.currentTarget) onSelectNode(node);
+            }}
+            onKeyDown={(event) => onTreeKeyDown(event, node, isExpanded)}
             onDragStart={(e) => {
               setDraggingNodePath(node.relativePath);
               e.dataTransfer.setData('text/webforge-node', node.relativePath);
@@ -356,13 +463,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 handleExternalDrop(e, folder);
               }
             }}
-            onClick={() => {
-              onSelectNode(node);
-              if (node.isDirectory) {
-                toggleDir(node.relativePath);
-              } else {
-                onOpenFile(node.relativePath);
-              }
+            onClick={(event) => {
+              event.currentTarget.focus();
+              activateNode(node);
             }}
             onContextMenu={(e) => openContextMenu(e, node)}
             title={node.isDirectory ? node.relativePath : `${node.name}\n${node.relativePath}`}
@@ -376,7 +479,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : isSelected
                 ? 'var(--wf-hover)'
                 : 'transparent',
-              outline: isDropHere ? '1px solid var(--wf-accent)' : 'none',
+              outline: isDropHere ? '1px solid var(--wf-accent)' : undefined,
               color: isActive ? 'var(--wf-accent)' : 'var(--wf-text)',
             }}
           >
@@ -422,8 +525,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onBlur={() => void commitInlineRename(node)}
                 onKeyDown={(e) => {
                   e.stopPropagation();
-                  if (e.key === 'Enter') void commitInlineRename(node);
-                  if (e.key === 'Escape') onSetRenamingPath(null);
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    e.preventDefault();
+                    if (e.key === 'Enter') void commitInlineRename(node);
+                    else onSetRenamingPath(null);
+                    requestAnimationFrame(() => treeRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus());
+                  }
                 }}
                 className="h-[22px] min-w-0 flex-1 rounded border px-1.5 text-[12px] outline-none"
                 style={{
@@ -444,8 +552,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {node.isDirectory && isExpanded && node.children.length > 0 && (
-            <div>{renderTreeNodes(node.children, depth + 1)}</div>
+          {childGroup && (
+            <div id={childGroup} role="group">{renderTreeNodes(node.children, depth + 1)}</div>
           )}
         </div>
       );
@@ -469,81 +577,113 @@ export const Sidebar: React.FC<SidebarProps> = ({
         borderColor: 'var(--wf-border)',
       }}
     >
-      {/* 顶部模式切换 + 快捷操作 */}
-      <div
-        className="flex h-[36px] shrink-0 items-center justify-between border-b px-2"
-        style={{ borderColor: 'var(--wf-border)' }}
-      >
-        <div
-          className="flex items-center rounded-lg p-0.5 text-[11.5px]"
-          style={{ backgroundColor: 'var(--wf-bg)' }}
-        >
-          {(
-            [
+      {vault.isOpen && (
+        <>
+          <div
+            className="grid shrink-0 grid-cols-[1fr_1.35fr_1fr] gap-0.5 border-b px-2 py-1.5 text-[12px]"
+            style={{ borderColor: 'var(--wf-border)' }}
+            aria-label="侧栏视图"
+          >
+            {([
               { id: 'files', label: '文件' },
-              { id: 'search', label: '搜索' },
+              { id: 'search', label: '全文搜索' },
               { id: 'tags', label: '标签' },
-            ] as const
-          ).map((t) => {
-            const active = activeTab === t.id;
-            return (
+            ] as const).map(({ id, label }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onTabChange(id)}
+                  aria-pressed={active}
+                  className="min-h-7 rounded-md px-1 font-semibold hover:bg-[var(--wf-hover)]"
+                  style={{
+                    backgroundColor: active ? 'var(--wf-accent-soft)' : undefined,
+                    color: active ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === 'files' && (
+            <div className="flex shrink-0 items-center gap-1 px-2 pt-2">
               <button
-                key={t.id}
                 type="button"
-                onClick={() => onTabChange(t.id)}
-                className="rounded-md px-2.5 py-0.5 font-medium transition-all"
-                style={{
-                  backgroundColor: active ? 'var(--wf-surface)' : 'transparent',
-                  color: active ? 'var(--wf-text)' : 'var(--wf-text-muted)',
+                onClick={() => onCreateFile(activeFolderForNew)}
+                title="新建 HTML 页面 (Ctrl+N)"
+                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-semibold hover:opacity-90"
+                style={{ backgroundColor: 'var(--wf-accent-soft)', borderColor: 'var(--wf-border-strong)', color: 'var(--wf-accent)' }}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                新建
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenScrape(activeFolderForNew)}
+                title="从 URL 抓取网页"
+                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-medium hover:bg-[var(--wf-hover)]"
+                style={{ borderColor: 'var(--wf-border-strong)', color: 'var(--wf-text-dim)' }}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                抓取网页
+              </button>
+              <details
+                className="relative shrink-0"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    event.currentTarget.open = false;
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && event.currentTarget.open) {
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector('summary')?.focus();
+                  }
                 }}
               >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {vault.isOpen && (
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => onCreateFile(activeFolderForNew)}
-              title="新建 HTML 页面 (Ctrl+N)"
-              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-              style={{ color: 'var(--wf-text-dim)' }}
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onCreateFolder(activeFolderForNew)}
-              title="新建子文件夹"
-              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-              style={{ color: 'var(--wf-text-dim)' }}
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenScrape(activeFolderForNew)}
-              title="从网页 URL 抓取并内联保存"
-              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-              style={{ color: 'var(--wf-text-dim)' }}
-            >
-              <Globe className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onRefresh}
-              title="刷新文件树 (F5)"
-              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-              style={{ color: 'var(--wf-text-dim)' }}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-      </div>
+                <summary
+                  title="更多文件操作"
+                  aria-label="更多文件操作"
+                  className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-md hover:bg-[var(--wf-hover)] [&::-webkit-details-marker]:hidden"
+                  style={{ color: 'var(--wf-text-dim)' }}
+                >
+                  <Ellipsis className="h-4 w-4" />
+                </summary>
+                <div
+                  className="absolute top-full right-0 z-30 mt-1 w-40 rounded-lg border p-1 shadow-lg"
+                  style={{ borderColor: 'var(--wf-border-strong)', backgroundColor: 'var(--wf-surface)' }}
+                >
+                  {[
+                    { icon: Upload, label: '导入 HTML', run: () => onImport(activeFolderForNew) },
+                    { icon: FolderPlus, label: '新建文件夹', run: () => onCreateFolder(activeFolderForNew) },
+                    { icon: RefreshCw, label: '刷新文件树', run: onRefresh },
+                  ].map(({ icon: Icon, label, run }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={(event) => {
+                        const details = event.currentTarget.closest('details');
+                        if (details) {
+                          details.open = false;
+                          details.querySelector('summary')?.focus();
+                        }
+                        run();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] hover:bg-[var(--wf-hover)]"
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </details>
+            </div>
+          )}
+        </>
+      )}
 
       {/* 源码仓库安全警报条 */}
       {vault.isOpen && vault.sourceRepoWarning && (
@@ -560,26 +700,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* 未打开 Vault 空状态 */}
       {!vault.isOpen ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-5 text-center">
-          <div
-            className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border"
-            style={{ backgroundColor: 'var(--wf-surface)', borderColor: 'var(--wf-border)' }}
-          >
-            <FolderOpen className="h-6 w-6" style={{ color: 'var(--wf-accent)' }} />
-          </div>
-          <div className="text-[13.5px] font-semibold">还没有打开 Vault</div>
-          <p className="mt-1 text-[11.5px] leading-relaxed" style={{ color: 'var(--wf-text-muted)' }}>
-            选择一个本地文件夹作为你的 HTML 网页知识库
-          </p>
+        <div className="px-3 py-4">
           <button
             type="button"
             onClick={onPickVault}
-            className="mt-4 rounded-lg px-4 py-1.5 text-[12px] font-medium transition-opacity hover:opacity-90"
-            style={{ backgroundColor: 'var(--wf-accent)', color: 'var(--wf-accent-fg)' }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-[var(--wf-hover)]"
+            style={{ color: 'var(--wf-text-dim)' }}
           >
-            打开 Vault 文件夹
+            <FolderOpen className="h-4 w-4" />
+            打开本地文件夹
           </button>
         </div>
       ) : activeTab === 'files' ? (
@@ -595,7 +725,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <input
                 value={treeFilter}
                 onChange={(e) => setTreeFilter(e.target.value)}
-                placeholder="筛选文件名或标题…"
+                aria-label="筛选文件树"
+                placeholder="筛选文件树（名称或标签）…"
                 className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--wf-text-muted)]"
                 style={{ color: 'var(--wf-text)' }}
               />
@@ -603,6 +734,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   onClick={() => setTreeFilter('')}
+                  aria-label="清除文件树筛选"
                   className="rounded p-0.5 hover:bg-[var(--wf-hover)]"
                   style={{ color: 'var(--wf-text-muted)' }}
                 >
@@ -664,6 +796,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* 树节点滚动区 */}
           <div
+            ref={treeRef}
+            data-vault-tree
+            role="tree"
+            aria-label="HTML 文件树"
             onContextMenu={(e) => openContextMenu(e, null)}
             className="min-h-0 flex-1 overflow-y-auto py-1"
           >
@@ -671,7 +807,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="px-4 py-10 text-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
                 {treeFilter || selectedTag
                   ? '没有匹配条件的页面'
-                  : 'Vault 还是空的，拖入 .html 文件或点击右上角新建'}
+                  : '文件夹中还没有 HTML 页面。拖入文件或使用上方的操作。'}
               </div>
             ) : (
               renderTreeNodes(filteredTree, 0)
@@ -691,7 +827,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ref={searchInputRef}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="全文搜索 HTML 正文与标题…"
+                aria-label="全文搜索"
+                placeholder="搜索正文与标题…"
                 className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--wf-text-muted)]"
                 style={{ color: 'var(--wf-text)' }}
               />
@@ -699,6 +836,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
+                  aria-label="清除全文搜索"
                   className="rounded p-0.5 hover:bg-[var(--wf-hover)]"
                   style={{ color: 'var(--wf-text-muted)' }}
                 >
@@ -719,6 +857,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={() => onSetSearchScope(null)}
                   className="shrink-0 rounded p-0.5 hover:bg-black/15"
                   title="恢复全局搜索"
+                  aria-label="清除搜索范围"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -728,21 +867,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {searching ? (
-              <div className="py-8 text-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
-                正在并行检索 Vault…
+              <div className="py-8 text-center text-[12px]" role="status" style={{ color: 'var(--wf-text-muted)' }}>
+                正在搜索…
               </div>
-            ) : !searchQuery.trim() ? (
-              <div className="px-3 py-10 text-center text-[11.5px] leading-relaxed" style={{ color: 'var(--wf-text-muted)' }}>
-                输入关键词搜索所有 HTML 正文，自动跳过脚本与样式噪声，并高亮命中片段。
+            ) : !searchTerm ? (
+              <div className="px-3 py-10 text-center text-[12px] leading-relaxed" style={{ color: 'var(--wf-text-muted)' }}>
+                输入关键词，搜索当前文件夹中的 HTML 正文与标题。
+              </div>
+            ) : visibleOutcome?.error ? (
+              <div className="py-8 text-center text-[12px]" role="status">
+                <p style={{ color: 'var(--wf-error)' }} title={visibleOutcome.error}>全文搜索失败</p>
+                <button
+                  type="button"
+                  onClick={() => setSearchRetry((value) => value + 1)}
+                  className="mt-2 rounded-md border px-2.5 py-1.5 hover:bg-[var(--wf-hover)]"
+                  style={{ borderColor: 'var(--wf-border-strong)' }}
+                >
+                  重试
+                </button>
               </div>
             ) : searchResults.length === 0 ? (
-              <div className="py-10 text-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
-                未找到包含「{searchQuery}」的页面
+              <div className="py-10 text-center text-[12px]" role="status" style={{ color: 'var(--wf-text-muted)' }}>
+                未找到包含「{searchTerm}」的页面
               </div>
             ) : (
               <div className="space-y-1.5">
-                <div className="px-1 text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
-                  找到 {searchResults.length} 个匹配页面
+                <div className="px-1 text-[12px]" role="status" style={{ color: 'var(--wf-text-muted)' }}>
+                  {visibleOutcome?.hasMore
+                    ? `已显示前 ${searchResults.length} 个匹配页面，可缩小范围继续查找`
+                    : `找到 ${searchResults.length} 个匹配页面`}
                 </div>
                 {searchResults.map((item) => {
                   const s = item.snippet || '';
@@ -772,7 +925,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {item.matchCount} 处
                         </span>
                       </div>
-                      <div className="mt-0.5 truncate text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                      <div className="mt-0.5 truncate text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
                         {item.fileInfo.relativePath}
                       </div>
                       {s && (
@@ -842,7 +995,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className="truncate text-[12.5px] font-medium">#{tag.name}</span>
                     </span>
                     <span
-                      className="rounded-full px-2 py-0.5 text-[10.5px]"
+                      className="rounded-full px-2 py-0.5 text-[12px]"
                       style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
                     >
                       {tag.fileCount}
@@ -910,6 +1063,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  contextAnchorRef.current?.focus();
                   setContextMenu(null);
                   onClick();
                 }}
@@ -931,6 +1085,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <MenuItem icon={FilePlus2} label="在此新建 HTML 页面" onClick={() => onCreateFile(folder)} />
                 <MenuItem icon={FolderPlus} label="在此新建子文件夹" onClick={() => onCreateFolder(folder)} />
                 <MenuItem icon={Globe} label="抓取网页到此目录" onClick={() => onOpenScrape(folder)} />
+                <MenuItem icon={Upload} label="导入 HTML 到此目录" onClick={() => onImport(folder)} />
 
                 {node && (
                   <>

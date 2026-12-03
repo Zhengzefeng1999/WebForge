@@ -2,17 +2,33 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { ExternalLink, RotateCw, Trash2, X, TerminalSquare } from 'lucide-react';
+import { ExternalLink, RotateCw, Square, Trash2, X, TerminalSquare } from 'lucide-react';
 import type { ThemeDefinition } from '../themes';
 import { api, postNative } from '../api';
+import { ConfirmModal } from './Overlays';
+
+type Shell = 'powershell' | 'cmd';
+
+interface TerminalLaunch {
+  shell: Shell;
+  vaultPath: string;
+}
+
+interface TerminalStatus {
+  phase: 'idle' | 'starting' | 'ready' | 'closed' | 'error';
+  message: string;
+  cwd?: string;
+}
+
+type TerminalAction = { type: 'stop' } | { type: 'restart'; shell: Shell };
 
 interface TerminalDrawerProps {
   visible: boolean;
   height: number;
-  shell: 'powershell' | 'cmd';
+  shell: Shell;
   theme: ThemeDefinition;
   vaultPath: string;
-  onChangeShell: (shell: 'powershell' | 'cmd') => void;
+  onChangeShell: (shell: Shell) => void;
   onResizeHeight: (height: number) => void;
   onClose: () => void;
 }
@@ -29,14 +45,31 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const [sessionKey, setSessionKey] = useState(0);
-  const [status, setStatus] = useState<'connecting' | 'connected' | 'closed'>('closed');
+  const focusAndFitRef = useRef<(() => void) | null>(null);
+  const disconnectRef = useRef<(() => void) | null>(null);
+  const visibleRef = useRef(visible);
+  const themeRef = useRef(theme);
+  visibleRef.current = visible;
+  themeRef.current = theme;
 
-  // 初始化 xterm.js + 连接 Windows ConPTY WebSocket
+  const [launch, setLaunch] = useState<TerminalLaunch | null>(null);
+  const [status, setStatus] = useState<TerminalStatus>({ phase: 'idle', message: '等待启动' });
+  const [pendingAction, setPendingAction] = useState<TerminalAction | null>(null);
+  const [openingExternal, setOpeningExternal] = useState(false);
+  const [externalError, setExternalError] = useState('');
+
+  const selectedShell = launch?.shell ?? shell;
+  const isLive = status.phase === 'starting' || status.phase === 'ready';
+  const differentVault = Boolean(launch && launch.vaultPath !== vaultPath);
+
+  // 首次展开时启动会话。之后折叠面板只影响显示。
   useEffect(() => {
-    if (!visible || !containerRef.current) return;
+    if (visible && !launch) setLaunch({ shell, vaultPath });
+  }, [visible, launch, shell, vaultPath]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!launch || !container) return;
 
     const term = new XTerm({
       cursorBlink: true,
@@ -44,7 +77,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
       fontSize: 13,
       lineHeight: 1.32,
       fontFamily: "'Cascadia Code', 'JetBrains Mono', 'Consolas', monospace",
-      theme: theme.xterm,
+      theme: themeRef.current.xterm,
       scrollback: 5000,
       allowProposedApi: true,
     });
@@ -56,85 +89,133 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 
     term.loadAddon(fit);
     term.loadAddon(links);
-    term.open(containerRef.current);
+    term.open(container);
 
     termRef.current = term;
-    fitRef.current = fit;
+    let ws: WebSocket | undefined;
+    let ready = false;
 
     const doFit = () => {
-      try {
-        fit.fit();
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })
-          );
-        }
-      } catch {
-        // ignore layout race
+      if (!visibleRef.current) return;
+      fit.fit();
+      if (ready && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       }
     };
-
-    requestAnimationFrame(() => {
+    const focusAndFit = () => {
       doFit();
-      term.focus();
-    });
-
-    setStatus('connecting');
-    const ws = new WebSocket(api.buildTerminalWsUrl(shell, term.cols || 100, term.rows || 24));
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      setStatus('connected');
-      doFit();
+      if (visibleRef.current) term.focus();
     };
+    focusAndFitRef.current = focusAndFit;
+    const frame = requestAnimationFrame(focusAndFit);
 
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data as string) as { type?: string; data?: string; code?: number };
+    const disconnect = () => {
+      if (!ws) return;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      if (ws.readyState < WebSocket.CLOSING) ws.close();
+      ws = undefined;
+      ready = false;
+    };
+    disconnectRef.current = disconnect;
+
+    setStatus({ phase: 'starting', message: '正在启动终端…' });
+    try {
+      ws = new WebSocket(api.buildTerminalWsUrl(launch.shell, term.cols, term.rows));
+      ws.onmessage = (ev) => {
+        let msg: { type?: string; data?: string; code?: number; cwd?: string };
+        try {
+          msg = JSON.parse(ev.data as string);
+        } catch {
+          return;
+        }
         if (msg.type === 'output' && msg.data) {
           term.write(msg.data);
+        } else if (msg.type === 'ready') {
+          ready = true;
+          setStatus({ phase: 'ready', message: '终端运行中', cwd: msg.cwd });
+          doFit();
         } else if (msg.type === 'exit') {
-          term.writeln(`\r\n\x1b[33m[终端进程已退出，代码 ${msg.code ?? 0}，点击右上角重连]\x1b[0m`);
-          setStatus('closed');
+          const message = `终端进程已退出（代码 ${msg.code ?? 0}）`;
+          term.writeln(`\r\n\x1b[33m[${message}]\x1b[0m`);
+          setStatus((current) => ({ ...current, phase: 'closed', message }));
+          disconnect();
         }
-      } catch {
-        // ignore
-      }
-    };
-
-    ws.onclose = () => setStatus('closed');
-    ws.onerror = () => setStatus('closed');
+      };
+      ws.onclose = () => {
+        const message = ready ? '终端连接已断开' : '终端启动失败，请查看输出';
+        ready = false;
+        setStatus((current) => current.phase === 'error' ? current : { ...current, phase: 'error', message });
+      };
+      ws.onerror = () => {
+        ready = false;
+        setStatus((current) => ({ ...current, phase: 'error', message: '终端连接失败，请查看输出或重新启动' }));
+        disconnect();
+      };
+    } catch (error) {
+      setStatus({ phase: 'error', message: `终端启动失败：${(error as Error).message}` });
+    }
 
     const dataDisp = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ready && ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'input', data }));
       }
     });
-
-    const ro = new ResizeObserver(() => doFit());
-    ro.observe(containerRef.current);
+    const observer = new ResizeObserver(doFit);
+    observer.observe(container);
 
     return () => {
-      ro.disconnect();
+      cancelAnimationFrame(frame);
+      observer.disconnect();
       dataDisp.dispose();
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      wsRef.current = null;
+      disconnect();
+      disconnectRef.current = null;
+      focusAndFitRef.current = null;
       term.dispose();
       termRef.current = null;
-      fitRef.current = null;
     };
-  }, [visible, shell, vaultPath, sessionKey]);
+  }, [launch]);
 
-  // 实时同步主题色板，无需重启终端进程
+  useEffect(() => {
+    if (!visible) return;
+    const frame = requestAnimationFrame(() => focusAndFitRef.current?.());
+    return () => cancelAnimationFrame(frame);
+  }, [visible]);
+
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = theme.xterm;
     }
   }, [theme]);
+
+  const runAction = (action: TerminalAction) => {
+    if (action.type === 'stop') {
+      disconnectRef.current?.();
+      setStatus((current) => ({ ...current, phase: 'closed', message: '终端已停止' }));
+      return;
+    }
+
+    if (action.shell !== shell) onChangeShell(action.shell);
+    setLaunch({ shell: action.shell, vaultPath });
+  };
+
+  const requestAction = (action: TerminalAction) => {
+    if (isLive) setPendingAction(action);
+    else runAction(action);
+  };
+
+  const openExternal = async () => {
+    setOpeningExternal(true);
+    setExternalError('');
+    try {
+      await api.openExternalTerminal(selectedShell);
+    } catch (error) {
+      setExternalError(`无法打开系统终端：${(error as Error).message}`);
+    } finally {
+      setOpeningExternal(false);
+    }
+  };
 
   // 高度拖拽调整
   const startDrag = (e: React.MouseEvent) => {
@@ -153,12 +234,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
-  if (!visible) return null;
-
   return (
     <div
+      data-terminal-panel
       className="flex shrink-0 flex-col border-t"
       style={{
+        display: visible ? undefined : 'none',
         height,
         backgroundColor: 'var(--wf-bg)',
         borderColor: 'var(--wf-border-strong)',
@@ -187,11 +268,13 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             className="h-1.5 w-1.5 rounded-full"
             style={{
               backgroundColor:
-                status === 'connected'
+                status.phase === 'ready'
                   ? 'var(--wf-success)'
-                  : status === 'connecting'
+                  : status.phase === 'starting'
                   ? 'var(--wf-warning)'
-                  : 'var(--wf-error)',
+                  : status.phase === 'error'
+                  ? 'var(--wf-error)'
+                  : 'var(--wf-text-muted)',
             }}
           />
           <div
@@ -202,11 +285,14 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
               <button
                 key={sh}
                 type="button"
-                onClick={() => onChangeShell(sh)}
+                aria-pressed={selectedShell === sh}
+                onClick={() => {
+                  if (selectedShell !== sh) requestAction({ type: 'restart', shell: sh });
+                }}
                 className="rounded px-2 py-0.5 font-mono transition-colors"
                 style={{
-                  backgroundColor: shell === sh ? 'var(--wf-accent-soft)' : 'transparent',
-                  color: shell === sh ? 'var(--wf-accent)' : 'var(--wf-text-muted)',
+                  backgroundColor: selectedShell === sh ? 'var(--wf-accent-soft)' : 'transparent',
+                  color: selectedShell === sh ? 'var(--wf-accent)' : 'var(--wf-text-muted)',
                 }}
               >
                 {sh === 'powershell' ? 'PowerShell' : 'CMD'}
@@ -218,18 +304,20 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => api.openExternalTerminal(shell)}
-            title="在系统外部终端窗口中打开"
+            onClick={() => void openExternal()}
+            disabled={openingExternal}
+            title="在当前 Vault 目录新开独立的系统终端"
             className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] transition-colors hover:bg-[var(--wf-hover)]"
             style={{ color: 'var(--wf-text-dim)' }}
           >
             <ExternalLink className="h-3 w-3" />
-            <span>外部窗口</span>
+            <span>{openingExternal ? '正在打开…' : '新开系统终端'}</span>
           </button>
           <button
             type="button"
             onClick={() => termRef.current?.clear()}
             title="清屏"
+            aria-label="清屏"
             className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)]"
             style={{ color: 'var(--wf-text-dim)' }}
           >
@@ -237,8 +325,20 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setSessionKey((k) => k + 1)}
-            title="重启终端会话"
+            onClick={() => requestAction({ type: 'stop' })}
+            disabled={!isLive}
+            title="停止终端会话"
+            aria-label="停止终端会话"
+            className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)] disabled:opacity-40"
+            style={{ color: 'var(--wf-text-dim)' }}
+          >
+            <Square className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => requestAction({ type: 'restart', shell: selectedShell })}
+            title={isLive ? '重启终端会话' : '启动新终端会话'}
+            aria-label={isLive ? '重启终端会话' : '启动新终端会话'}
             className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)]"
             style={{ color: 'var(--wf-text-dim)' }}
           >
@@ -248,6 +348,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             type="button"
             onClick={onClose}
             title="收起终端 (Ctrl+`)"
+            aria-label="收起终端"
             className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)]"
             style={{ color: 'var(--wf-text-dim)' }}
           >
@@ -256,8 +357,33 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
         </div>
       </div>
 
+      <div className="flex min-h-6 shrink-0 items-center gap-2 border-b px-3 text-[11px]" style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text-dim)' }}>
+        <span role="status" className="shrink-0" style={{ color: status.phase === 'error' ? 'var(--wf-error)' : undefined }}>
+          {status.message}
+        </span>
+        {!!status.cwd && (
+          <span className="truncate" title={status.cwd}>启动目录 {status.cwd}</span>
+        )}
+        {differentVault && isLive && (
+          <span className="shrink-0" style={{ color: 'var(--wf-warning)' }}>当前会话仍在原目录</span>
+        )}
+      </div>
+      {externalError && (
+        <div role="alert" className="shrink-0 px-3 py-1 text-[11px]" style={{ color: 'var(--wf-error)' }}>{externalError}</div>
+      )}
+
       {/* xterm 画布 */}
       <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden" />
+      <ConfirmModal
+        state={pendingAction ? {
+          title: pendingAction.type === 'stop' ? '停止当前终端？' : '结束当前会话并新开终端？',
+          message: '当前终端进程和其中运行的命令会结束。',
+          danger: true,
+          primaryLabel: pendingAction.type === 'stop' ? '停止终端' : '新开终端',
+          onPrimary: () => runAction(pendingAction),
+        } : null}
+        onClose={() => setPendingAction(null)}
+      />
     </div>
   );
 };

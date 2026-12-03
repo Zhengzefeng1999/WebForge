@@ -27,6 +27,7 @@ public partial class MainWindow : Window
         _server = new LocalBackendServer(_state);
 
         _state.PickVaultFolderHandler = PickVaultFolderAsync;
+        _state.PickHtmlFilesHandler = PickHtmlFilesAsync;
         _state.ThemeUpdatedHandler = ApplyNativeTheme;
         _state.ActivateWindowHandler = () => Dispatcher.BeginInvoke(() =>
         {
@@ -361,16 +362,44 @@ public partial class MainWindow : Window
                                 paths.Add(file.Path);
                         }
                     }
-                    if (paths.Count > 0 && _state.Vault != null)
+                    var (vault, vaultId) = _state.GetActiveVault();
+                    var expectedVaultId = root.TryGetProperty("vaultId", out var idElement) && idElement.ValueKind == JsonValueKind.String
+                        ? idElement.GetString() : null;
+                    if (expectedVaultId != vaultId)
                     {
-                        var imported = _state.Vault.ImportExternalFiles(paths, targetFolder);
-                        if (imported.Count > 0)
-                        {
-                            _state.Git?.MarkDirty();
-                            _state.BroadcastEvent("files:imported", new { imported, targetFolder });
-                            _state.BroadcastEvent("vault:changed", new { reason = "drop-import" });
-                        }
+                        _state.BroadcastEvent("files:imported", new { vaultId, error = "收藏库已切换，请重新导入" });
+                        break;
                     }
+                    if (vault == null || paths.Count == 0)
+                    {
+                        var error = vault == null ? "请先打开收藏库" : "没有可导入的本地文件";
+                        _state.BroadcastEvent("files:imported", new { vaultId, error });
+                        break;
+                    }
+                    _ = Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (!_state.TryUseActiveVault(vault, () =>
+                            {
+                                var result = vault.ImportHtmlFiles(paths, targetFolder);
+                                if (result.Imported.Count > 0) _state.Git?.MarkDirty();
+                                _state.BroadcastEvent("files:imported", new
+                                {
+                                    vaultId,
+                                    result.Imported,
+                                    result.Skipped,
+                                    result.Warnings,
+                                    result.TargetFolder,
+                                });
+                            }))
+                                _state.BroadcastEvent("files:imported", new { error = "收藏库已切换，请重新导入" });
+                        }
+                        catch (Exception ex)
+                        {
+                            _state.BroadcastEvent("files:imported", new { vaultId, error = ex.Message });
+                        }
+                    });
                     break;
                 }
             }
@@ -408,6 +437,19 @@ public partial class MainWindow : Window
         });
         return tcs.Task;
     }
+
+    private Task<string[]?> PickHtmlFilesAsync() =>
+        Dispatcher.InvokeAsync<string[]?>(() =>
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择要导入的 HTML 文件",
+                Filter = "HTML 文件 (*.html;*.htm)|*.html;*.htm",
+                Multiselect = true,
+                CheckFileExists = true,
+            };
+            return dialog.ShowDialog(this) == true ? dialog.FileNames : null;
+        }).Task;
 
     private static void OpenExternalUrlSafe(string url)
     {

@@ -80,6 +80,7 @@ export interface TemplateDescriptor {
 
 export interface VaultSnapshot {
   isOpen: boolean;
+  vaultId?: string | null;
   vaultPath: string;
   vaultName: string;
   fileCount: number;
@@ -107,6 +108,7 @@ export interface GitStatusEntry {
   filePath: string;
   status: string;
   statusCode: 'M' | 'A' | 'D' | 'R' | '?' | 'U' | string;
+  isStaged: boolean;
   displayText: string;
 }
 
@@ -139,6 +141,7 @@ export interface GitCommitDetail {
 }
 
 export interface GitOverview {
+  mergeInProgress: boolean;
   isRepository: boolean;
   isConfigured: boolean;
   hasSavedToken: boolean;
@@ -167,7 +170,27 @@ export interface OpenTab {
   isDirty: boolean;
   sizeBytes: number;
   lastModified: string;
+  version: string;
+  diskChanged?: 'modified' | 'missing';
+  previewFragment?: string;
   previewRevision: number;
+}
+
+export interface SavedDocument {
+  path: string;
+  html: string;
+  version: string;
+  sizeBytes: number;
+  lastModified: string;
+  meta: HtmlDocumentMeta;
+  vault?: VaultSnapshot;
+}
+
+export interface ImportResult {
+  imported: string[];
+  skipped: { fileName: string; reason: string }[];
+  warnings: string[];
+  targetFolder: string;
 }
 
 export interface BootstrapResponse {

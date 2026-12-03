@@ -432,14 +432,14 @@ public partial class VaultService : IDisposable
     public string ReadHtml(string relativePath)
     {
         var fullPath = GetFullPath(relativePath);
-        return File.ReadAllText(fullPath, Encoding.UTF8);
+        return DecodeHtml(File.ReadAllBytes(fullPath));
     }
 
-    public void SaveHtml(string relativePath, string html, HtmlDocumentMeta? meta = null)
+    public void SaveHtml(string relativePath, string html, HtmlDocumentMeta? meta = null, string? expectedVersion = null)
     {
         var fullPath = GetFullPath(relativePath);
         var dir = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        if (expectedVersion == null && !string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         if (meta != null)
         {
@@ -457,7 +457,8 @@ public partial class VaultService : IDisposable
         }
 
         SuppressWatchBriefly();
-        AtomicWriteText(fullPath, html);
+        AtomicWriteText(fullPath, NormalizeHtmlCharset(html),
+            expectedVersion == null ? null : () => CheckDocumentVersion(relativePath, expectedVersion));
     }
 
     public string CreateHtml(string relativePath, string html, HtmlDocumentMeta meta, bool overwrite = false)
@@ -627,41 +628,98 @@ public partial class VaultService : IDisposable
         return CreateHtml(candidate, html, meta);
     }
 
-    public List<string> ImportExternalFiles(IEnumerable<string> sourceFullPaths, string? targetFolder = null)
+    public List<string> ImportExternalFiles(IEnumerable<string> sourceFullPaths, string? targetFolder = null) =>
+        ImportHtmlFiles(sourceFullPaths, targetFolder).Imported;
+
+    public HtmlImportResult ImportHtmlFiles(IEnumerable<string> sourceFullPaths, string? targetFolder = null)
     {
-        var imported = new List<string>();
         var targetNorm = string.IsNullOrWhiteSpace(targetFolder) ? "" : NormalizeRelPath(targetFolder);
         var destDir = string.IsNullOrEmpty(targetNorm) ? _vaultPath : GetFullPath(targetNorm);
         Directory.CreateDirectory(destDir);
+        var result = new HtmlImportResult(targetNorm);
 
         SuppressWatchBriefly(800);
 
-        foreach (var srcPath in sourceFullPaths)
+        foreach (var srcPath in sourceFullPaths.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (!File.Exists(srcPath)) continue;
-            var ext = Path.GetExtension(srcPath).ToLowerInvariant();
-            if (ext is not ".html" and not ".htm") continue;
-
             var fileName = Path.GetFileName(srcPath);
-            var destPath = Path.Combine(destDir, fileName);
-            if (File.Exists(destPath))
+            if (!File.Exists(srcPath))
             {
-                var nameNoExt = Path.GetFileNameWithoutExtension(fileName);
-                int counter = 1;
-                do
-                {
-                    fileName = $"{nameNoExt}_{counter}{ext}";
-                    destPath = Path.Combine(destDir, fileName);
-                    counter++;
-                } while (File.Exists(destPath));
+                result.Skipped.Add(new(fileName, "文件不存在或无法访问"));
+                continue;
+            }
+            var ext = Path.GetExtension(fileName);
+            if (!ext.Equals(".html", StringComparison.OrdinalIgnoreCase) &&
+                !ext.Equals(".htm", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Skipped.Add(new(fileName, "支持 .html 和 .htm 文件"));
+                continue;
             }
 
-            File.Copy(srcPath, destPath);
-            var rel = string.IsNullOrEmpty(targetNorm) ? fileName : $"{targetNorm}/{fileName}";
-            imported.Add(rel);
+            try
+            {
+                var nameNoExt = Path.GetFileNameWithoutExtension(fileName);
+                var assetName = $"{nameNoExt}_files";
+                var sourceAssets = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(srcPath))!, assetName);
+                var hasAssets = Directory.Exists(sourceAssets);
+                var importDir = destDir;
+                var destination = Path.Combine(importDir, fileName);
+                if (hasAssets && (Path.Exists(destination) || Path.Exists(Path.Combine(importDir, assetName))))
+                {
+                    // 保留文件和资源目录名称，让浏览器保存的相对引用继续生效。
+                    var counter = 1;
+                    do { importDir = Path.Combine(destDir, $"{nameNoExt}_{counter++}"); }
+                    while (Path.Exists(importDir));
+                    Directory.CreateDirectory(importDir);
+                    destination = Path.Combine(importDir, fileName);
+                }
+                else
+                {
+                    for (var counter = 1; Path.Exists(destination); counter++)
+                        destination = Path.Combine(destDir, $"{nameNoExt}_{counter}{ext}");
+                }
+
+                File.Copy(srcPath, destination);
+                if (hasAssets)
+                {
+                    var importedAssets = Path.Combine(importDir, assetName);
+                    try { CopyImportAssets(sourceAssets, importedAssets); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        result.Warnings.Add($"{fileName} 的配套资源未能完整复制：{ex.Message}");
+                    }
+                }
+                result.Imported.Add(NormalizeRelPath(Path.GetRelativePath(_vaultPath, destination)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                result.Skipped.Add(new(fileName, ex.Message));
+            }
         }
 
-        return imported;
+        return result;
+    }
+
+    private static void CopyImportAssets(string sourceDir, string destinationDir)
+    {
+        if ((File.GetAttributes(sourceDir) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("配套资源目录是链接");
+        var sourcePrefix = Path.TrimEndingDirectorySeparator(sourceDir) + Path.DirectorySeparatorChar;
+        if (destinationDir.StartsWith(sourcePrefix, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("目标位于源资源目录内");
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        Directory.CreateDirectory(destinationDir);
+        foreach (var source in Directory.EnumerateFiles(sourceDir, "*", options))
+        {
+            var target = Path.Combine(destinationDir, Path.GetRelativePath(sourceDir, source));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target);
+        }
     }
 
     public bool FileExists(string relativePath)
@@ -695,111 +753,74 @@ public partial class VaultService : IDisposable
 
     // ═══════ 全文搜索 ═══════
 
-    public List<SearchResult> SearchContent(string query, string? folderScope = null, int maxResults = 30)
+    public List<SearchResult> SearchContent(
+        string query, string? folderScope = null, int maxResults = 30, CancellationToken cancellationToken = default)
     {
-        var results = new List<SearchResult>();
-        if (string.IsNullOrWhiteSpace(query)) return results;
+        var searchText = WhitespaceRegex().Replace(query, " ").Trim();
+        if (searchText.Length == 0 || maxResults <= 0) return [];
 
-        var trimmedQuery = query.Trim();
         var files = ListFiles();
         if (!string.IsNullOrWhiteSpace(folderScope))
         {
             var scope = NormalizeRelPath(folderScope).TrimEnd('/') + "/";
-            files = files.Where(f => NormalizeRelPath(f.RelativePath).StartsWith(scope, StringComparison.OrdinalIgnoreCase)).ToList();
+            files = files.Where(file => file.RelativePath.StartsWith(scope, StringComparison.OrdinalIgnoreCase)).ToList();
         }
-        if (files.Count == 0) return results;
+        return files.AsParallel().AsOrdered()
+            .WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount, 2, 8))
+            .WithCancellation(cancellationToken)
+            .Select(file => MatchDocument(file, searchText))
+            .OfType<SearchResult>()
+            .Take(maxResults)
+            .ToList();
+    }
 
-        var order = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < files.Count; i++) order[files[i].RelativePath] = i;
-
-        var matched = new ConcurrentBag<VaultFileInfo>();
-        var maxParallel = Math.Clamp(Environment.ProcessorCount, 2, 8);
-
-        Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = maxParallel }, file =>
+    private SearchResult? MatchDocument(VaultFileInfo file, string query)
+    {
+        string html;
+        try { html = ReadHtml(file.RelativePath); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        var withoutComments = CommentRegex().Replace(html, " ");
+        var withoutNonText = NonTextElementRegex().Replace(withoutComments, " ");
+        var decoded = System.Net.WebUtility.HtmlDecode(TagRegex().Replace(withoutNonText, " "));
+        var text = WhitespaceRegex().Replace(decoded, " ").Trim();
+        var index = text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        if (index < 0)
         {
-            // 标题/文件名/标签命中也直接入围
-            if ((file.Title?.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ?? false)
-                || file.FileName.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
-                || file.Tags.Any(t => t.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)))
+            var metadataMatch = file.Title?.Contains(query, StringComparison.OrdinalIgnoreCase) == true
+                || file.FileName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || file.Tags.Any(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase));
+            if (!metadataMatch) return null;
+
+            var preview = text.Length > 120 ? text[..120] + "…" : text;
+            return new SearchResult
             {
-                matched.Add(file);
-                return;
-            }
-
-            try
-            {
-                var content = File.ReadAllText(GetFullPath(file.RelativePath));
-                if (content.IndexOf(trimmedQuery, StringComparison.OrdinalIgnoreCase) >= 0)
-                    matched.Add(file);
-            }
-            catch { }
-        });
-
-        var sortedMatched = matched.OrderBy(f => order[f.RelativePath]).ToList();
-
-        foreach (var file in sortedMatched)
-        {
-            if (results.Count >= maxResults) break;
-            try
-            {
-                var content = File.ReadAllText(GetFullPath(file.RelativePath));
-                // 去除注释、script/style/svg 标签体后再去 HTML 标签，避免搜到 base64 或 CSS 代码垃圾
-                var stripped = CommentRegex().Replace(content, " ");
-                stripped = NonTextElementRegex().Replace(stripped, " ");
-                var textContent = TagRegex().Replace(stripped, " ");
-                textContent = System.Net.WebUtility.HtmlDecode(textContent);
-                textContent = WhitespaceRegex().Replace(textContent, " ").Trim();
-
-                var idx = textContent.IndexOf(trimmedQuery, StringComparison.OrdinalIgnoreCase);
-                if (idx < 0)
-                {
-                    // 仅标题或标签命中
-                    var titleHit = (file.Title?.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase) ?? false)
-                        || file.FileName.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase)
-                        || file.Tags.Any(t => t.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase));
-                    if (!titleHit) continue;
-
-                    var preview = textContent.Length > 120 ? textContent[..120] + "..." : textContent;
-                    results.Add(new SearchResult
-                    {
-                        FileInfo = file,
-                        Snippet = string.IsNullOrWhiteSpace(preview) ? (file.Description ?? file.RelativePath) : preview,
-                        MatchStart = 0,
-                        MatchLength = 0,
-                        MatchCount = 1,
-                    });
-                    continue;
-                }
-
-                // 统计正文总命中次数（上限 99 避免超大文件耗时）
-                int count = 0;
-                int cursor = idx;
-                while (cursor >= 0 && count < 99)
-                {
-                    count++;
-                    cursor = textContent.IndexOf(trimmedQuery, cursor + trimmedQuery.Length, StringComparison.OrdinalIgnoreCase);
-                }
-
-                var start = Math.Max(0, idx - 55);
-                var length = Math.Min(textContent.Length - start, trimmedQuery.Length + 120);
-                var snippet = textContent.Substring(start, length);
-                var prefixLen = 0;
-                if (start > 0) { snippet = "…" + snippet; prefixLen = 1; }
-                if (start + length < textContent.Length) snippet += "…";
-
-                results.Add(new SearchResult
-                {
-                    FileInfo = file,
-                    Snippet = snippet,
-                    MatchStart = idx - start + prefixLen,
-                    MatchLength = trimmedQuery.Length,
-                    MatchCount = count,
-                });
-            }
-            catch { }
+                FileInfo = file,
+                Snippet = preview.Length == 0 ? file.Description ?? file.RelativePath : preview,
+                MatchCount = 1,
+            };
         }
 
-        return results;
+        var count = 1;
+        var cursor = index;
+        while (count < 99)
+        {
+            cursor = text.IndexOf(query, cursor + query.Length, StringComparison.OrdinalIgnoreCase);
+            if (cursor < 0) break;
+            count++;
+        }
+        var start = Math.Max(0, index - 55);
+        var length = Math.Min(text.Length - start, query.Length + 120);
+        var prefix = start > 0 ? "…" : "";
+        var suffix = start + length < text.Length ? "…" : "";
+        return new SearchResult
+        {
+            FileInfo = file,
+            Snippet = prefix + text.Substring(start, length) + suffix,
+            MatchStart = index - start + prefix.Length,
+            MatchLength = query.Length,
+            MatchCount = count,
+        };
     }
 
     public List<VaultFileInfo> Search(string query)
@@ -880,14 +901,15 @@ public partial class VaultService : IDisposable
         }
     }
 
-    private static void AtomicWriteText(string fullPath, string content)
+    private static void AtomicWriteText(string fullPath, string content, Action? beforeReplace = null)
     {
         var dir = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        if (beforeReplace == null && !string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var tmp = fullPath + "." + Path.GetRandomFileName() + ".tmp";
         try
         {
             File.WriteAllText(tmp, content, Encoding.UTF8);
+            beforeReplace?.Invoke();
             File.Move(tmp, fullPath, overwrite: true);
         }
         catch
@@ -904,3 +926,12 @@ public partial class VaultService : IDisposable
         StopWatching();
     }
 }
+
+public sealed record HtmlImportResult(string TargetFolder)
+{
+    public List<string> Imported { get; } = [];
+    public List<SkippedHtmlImport> Skipped { get; } = [];
+    public List<string> Warnings { get; } = [];
+}
+
+public sealed record SkippedHtmlImport(string FileName, string Reason);

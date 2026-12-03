@@ -6,6 +6,8 @@ import type {
   GitLogEntry,
   GitOverview,
   HtmlDocumentMeta,
+  ImportResult,
+  SavedDocument,
   SearchResult,
   VaultSnapshot,
 } from './types';
@@ -47,7 +49,7 @@ export function postNative(msg: Record<string, unknown>) {
 export function postNativeDropFiles(files: File[], targetFolder: string) {
   try {
     window.chrome?.webview?.postMessageWithAdditionalObjects?.(
-      { type: 'files:drop', targetFolder },
+      { type: 'files:drop', targetFolder, vaultId: activeVaultId },
       files
     );
   } catch {
@@ -59,10 +61,23 @@ export function isWebViewHost(): boolean {
   return Boolean(window.chrome?.webview);
 }
 
+let activeVaultId: string | null = null;
+
+export function setApiVaultId(id?: string | null) {
+  activeVaultId = id ?? null;
+}
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
+    super(message);
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const boot = getBootConfig();
   const headers: Record<string, string> = {
     'X-WebForge-Internal-Token': boot.internalToken,
+    ...(activeVaultId ? { 'X-WebForge-Vault': activeVaultId } : {}),
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (init?.body && !headers['Content-Type']) {
@@ -76,7 +91,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.message || `请求失败 (${res.status})`);
+    throw new ApiError(data.error || data.message || `请求失败 (${res.status})`, res.status, data.code);
   }
   return data as T;
 }
@@ -104,7 +119,7 @@ export const api = {
     return request<VaultSnapshot>(`/internal/vault/tree${suffix}`);
   },
 
-  readFile: (path: string) =>
+  readFile: (path: string, recordRecent = true) =>
     request<{
       relativePath: string;
       fileName: string;
@@ -112,7 +127,8 @@ export const api = {
       meta: HtmlDocumentMeta;
       sizeBytes: number;
       lastModified: string;
-    }>(`/internal/file?path=${encodeURIComponent(path)}`),
+      version: string;
+    }>(`/internal/file?path=${encodeURIComponent(path)}&recent=${recordRecent}`),
 
   createFile: (payload: { folder?: string; fileName: string; title?: string; templateId?: string }) =>
     request<{ path: string; vault: VaultSnapshot }>('/internal/file/create', {
@@ -120,22 +136,28 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  saveFile: (payload: { path: string; html: string; meta?: HtmlDocumentMeta }) =>
-    request<{ success: boolean; path: string; meta: HtmlDocumentMeta | null }>('/internal/file/save', {
+  saveFile: (payload: { path: string; html: string; meta?: HtmlDocumentMeta; expectedVersion: string }) =>
+    request<SavedDocument>('/internal/file/save', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
-  updateMeta: (payload: { path: string; meta: HtmlDocumentMeta; currentHtml?: string }) =>
-    request<{ meta: HtmlDocumentMeta; html: string; vault: VaultSnapshot }>('/internal/file/meta', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  togglePin: (path: string, currentHtml?: string) =>
-    request<{ meta: HtmlDocumentMeta; html: string; vault: VaultSnapshot }>('/internal/file/pin', {
+  saveCopy: (path: string, html: string) =>
+    request<SavedDocument>('/internal/file/save-copy', {
       method: 'POST',
-      body: JSON.stringify({ path, currentHtml }),
+      body: JSON.stringify({ path, html }),
+    }),
+
+  updateMeta: (payload: { path: string; meta: HtmlDocumentMeta; expectedVersion: string }) =>
+    request<SavedDocument>('/internal/file/meta', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  togglePin: (path: string, expectedVersion?: string) =>
+    request<SavedDocument>('/internal/file/pin', {
+      method: 'POST',
+      body: JSON.stringify({ path, expectedVersion }),
     }),
 
   duplicateFile: (path: string) =>
@@ -161,6 +183,12 @@ export const api = {
       body: JSON.stringify({ path }),
     }),
 
+  pickImport: (targetFolder: string) =>
+    request<{ cancelled: boolean; result?: ImportResult; vault?: VaultSnapshot }>('/internal/file/pick-import', {
+      method: 'POST',
+      body: JSON.stringify({ targetFolder }),
+    }),
+
   openExternal: (path: string) =>
     request<{ success: boolean }>('/internal/file/open-external', {
       method: 'POST',
@@ -184,23 +212,31 @@ export const api = {
       method: 'DELETE',
     }),
 
-  searchContent: (q: string, scope?: string | null) => {
+  searchContent: (q: string, scope?: string | null, signal?: AbortSignal) => {
     const qs = new URLSearchParams({ q });
     if (scope) qs.set('scope', scope);
-    return request<{ results: SearchResult[] }>(`/internal/search?${qs.toString()}`);
+    return request<{ results: SearchResult[]; hasMore: boolean }>(`/internal/search?${qs.toString()}`, { signal });
   },
 
-  scrapeUrl: (payload: { url: string; folder?: string; title?: string; tags?: string[]; description?: string }) =>
+  scrapeUrl: (payload: { url: string; folder?: string; title?: string; tags?: string[]; description?: string }, signal?: AbortSignal) =>
     request<{
       path: string;
       title: string;
       warning?: string | null;
       inlinedStylesheets: number;
       inlinedImages: number;
+      capture?: {
+        inlinedStylesheets: number;
+        inlinedImages: number;
+        missingStylesheets: number;
+        missingImages: number;
+        remainingRemoteReferences: number;
+      };
       vault: VaultSnapshot;
     }>('/internal/scrape', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal,
     }),
 
   gitOverview: () => request<GitOverview>('/internal/git/overview'),
@@ -243,6 +279,12 @@ export const api = {
       insecureTlsSuggestion?: string | null;
       overview: GitOverview;
     }>('/internal/git/push', { method: 'POST' }),
+
+  gitResolveConflict: (path: string) =>
+    request<{ success: boolean; message: string; overview: GitOverview }>('/internal/git/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
 
   gitAbortMerge: () =>
     request<{ success: boolean; message: string; overview: GitOverview; vault: VaultSnapshot }>(

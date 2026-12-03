@@ -45,7 +45,7 @@ public sealed class LocalBackendServer : IDisposable
 
     public int ApiPort { get; private set; }
     public int PreviewPort { get; private set; }
-    public string ExtensionToken => _extensionToken;
+    public string ExtensionToken => ExtensionTokenFor(_state.ActiveVaultId);
     public string InternalToken => _internalToken;
     public string ApiBaseUrl => $"http://127.0.0.1:{ApiPort}";
     public string PreviewBaseUrl => $"http://127.0.0.1:{PreviewPort}";
@@ -112,7 +112,7 @@ public sealed class LocalBackendServer : IDisposable
             if (ctx.Request.Path.StartsWithSegments("/internal") && isInternalOrigin)
             {
                 ctx.Response.Headers.AccessControlAllowOrigin = origin;
-                ctx.Response.Headers.AccessControlAllowHeaders = "Content-Type, X-WebForge-Internal-Token";
+                ctx.Response.Headers.AccessControlAllowHeaders = "Content-Type, X-WebForge-Internal-Token, X-WebForge-Vault";
                 ctx.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE, OPTIONS";
                 if (HttpMethods.IsOptions(ctx.Request.Method))
                 {
@@ -121,6 +121,20 @@ public sealed class LocalBackendServer : IDisposable
                 }
             }
 
+            if (ctx.Request.Path.StartsWithSegments("/internal") && IsInternalAuthorized(ctx))
+            {
+                var (vault, vaultId, git) = _state.GetActiveWorkspace();
+                var expected = ctx.Request.Headers["X-WebForge-Vault"].ToString();
+                if (expected.Length > 0 && !string.Equals(expected, vaultId, StringComparison.Ordinal))
+                {
+                    await Results.Json(new { error = "收藏库已切换，请重新打开文件。", code = "vault-changed" }, statusCode: 409)
+                        .ExecuteAsync(ctx);
+                    return;
+                }
+                ctx.Items[RequestVaultKey] = vault;
+                ctx.Items[RequestGitKey] = git;
+                ctx.Items[RequestVaultIdKey] = vaultId;
+            }
             await next();
         });
 
@@ -136,55 +150,66 @@ public sealed class LocalBackendServer : IDisposable
         {
             ctx.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
             ctx.Response.Headers.Pragma = "no-cache";
+            var (vault, vaultId) = _state.GetActiveVault();
             return Results.Ok(new PingResponse
             {
                 Status = "ok",
                 Port = ApiPort,
-                Token = _extensionToken,
+                Token = ExtensionTokenFor(vaultId),
                 Version = "3.0.0",
-                VaultOpen = _state.Vault != null,
-                VaultName = _state.Vault?.Config.VaultName ?? "",
+                VaultOpen = vault != null,
+                VaultName = vault?.Config.VaultName ?? "",
+                VaultId = vaultId,
             });
         });
 
         // GET /api/folders — 扩展可选获取 Vault 目录列表用于分类保存
         app.MapGet("/api/folders", (HttpContext ctx) =>
         {
-            if (!IsExtensionAuthorized(ctx, "folders"))
-                return Results.Json(new { success = false, error = "未授权" }, statusCode: 401);
-            var folders = _state.Vault?.ListFolders() ?? [];
-            return Results.Json(new { success = true, folders });
+            var (vault, vaultId) = _state.GetActiveVault();
+            var expectedId = ctx.Request.Query["vaultId"].ToString();
+            if (!IsExtensionAuthorized(ctx, "folders", string.IsNullOrEmpty(expectedId) ? vaultId : expectedId))
+                return Results.Json(new { success = false, error = "收藏库或连接已变化，请重新获取保存位置" }, statusCode: 401);
+            if (!string.IsNullOrEmpty(expectedId) && expectedId != vaultId)
+                return Results.Json(new { success = false, error = "收藏库已切换，请重新选择保存位置" }, statusCode: 409);
+            return Results.Json(new { success = vault != null, vaultId, folders = vault?.ListFolders() ?? [] });
         });
 
         // POST /api/save-page — 浏览器扩展一键保存当前页面
         app.MapPost("/api/save-page", async (HttpContext ctx, SavePageRequest req) =>
         {
-            if (!IsExtensionAuthorized(ctx, "save-page"))
-                return Results.Json(new SavePageResponse { Success = false, Error = "未授权：API 令牌无效或请求来源不可信" });
-
-            var vault = _state.Vault;
+            var (vault, vaultId) = _state.GetActiveVault();
+            if (!IsExtensionAuthorized(ctx, "save-page", req.VaultId ?? vaultId))
+                return Results.Json(new SavePageResponse { Success = false, Error = "收藏库或连接已变化，请重新获取保存位置" });
+            if (req.VaultId != null && req.VaultId != vaultId)
+                return VaultChanged();
             if (vault == null)
-                return Results.Json(new SavePageResponse { Success = false, Error = "尚未打开 Vault，请先在 WebForge 中打开收藏文件夹" });
+                return Results.Json(new SavePageResponse { Success = false, Error = "请先在 WebForge 中打开收藏文件夹" });
 
             try
             {
                 using var scraper = new ScraperService();
                 var html = req.Html ?? "";
                 var title = req.Title ?? "";
+                ArchiveCaptureReport? report = null;
+                string? warning = null;
 
                 if (string.IsNullOrWhiteSpace(html) && !string.IsNullOrWhiteSpace(req.SourceUrl))
                 {
-                    var scrape = await scraper.ScrapeAsync(req.SourceUrl);
+                    var scrape = await scraper.ScrapeAsync(req.SourceUrl, ctx.RequestAborted, req.InlineResources ?? true);
                     if (!scrape.Success)
                         return Results.Json(new SavePageResponse { Success = false, Error = scrape.Error ?? "抓取失败" });
                     html = scrape.Html;
+                    report = scrape.Capture;
+                    warning = scrape.Warning;
                     if (string.IsNullOrWhiteSpace(title)) title = scrape.Title;
                 }
-                else if (!string.IsNullOrWhiteSpace(req.SourceUrl) &&
-                         Uri.TryCreate(req.SourceUrl, UriKind.Absolute, out var baseUri))
+                else
                 {
-                    try { html = await scraper.InlineMarkedAsync(html, baseUri); }
-                    catch { }
+                    Uri.TryCreate(req.SourceUrl, UriKind.Absolute, out var baseUri);
+                    var capture = await scraper.PrepareCaptureAsync(html, baseUri, req.InlineResources ?? true, ctx.RequestAborted);
+                    html = capture.Html;
+                    report = capture.Report;
                 }
 
                 var finalTitle = string.IsNullOrWhiteSpace(title) ? "未命名页面" : title.Trim();
@@ -198,17 +223,28 @@ public sealed class LocalBackendServer : IDisposable
 
                 var safeName = SanitizeFileName(finalTitle, 80);
                 var folder = string.IsNullOrWhiteSpace(req.Folder) ? "" : VaultService.NormalizeRelPath(req.Folder);
-                if (!string.IsNullOrEmpty(folder) && !vault.IsPathSafe(folder)) folder = "";
+                if (!string.IsNullOrEmpty(folder) &&
+                    (!vault.IsPathSafe(folder) || !Directory.Exists(vault.GetFullPath(folder))))
+                    return Results.Json(new SavePageResponse { Success = false, Error = "目标文件夹已不存在，请重新选择" }, statusCode: 400);
 
-                var fileName = $"{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.html";
-                var relPath = string.IsNullOrEmpty(folder) ? fileName : $"{folder}/{fileName}";
+                string? relPath = null;
+                if (!_state.TryUseActiveVault(vault, () =>
+                {
+                    ctx.RequestAborted.ThrowIfCancellationRequested();
+                    relPath = NextArchivePath(vault, folder, safeName);
+                    vault.CreateHtml(relPath, html, meta);
+                    _state.Git?.MarkDirty();
+                    _state.BroadcastEvent("extension:page-saved", new { vaultId, path = relPath, title = finalTitle });
+                })) return VaultChanged();
 
-                vault.CreateHtml(relPath, html, meta);
-                _state.Git?.MarkDirty();
-                _state.BroadcastEvent("extension:page-saved", new { path = relPath, title = finalTitle });
-                _state.BroadcastEvent("vault:changed", new { reason = "extension-save", path = relPath });
-
-                return Results.Json(new SavePageResponse { Success = true, Path = relPath });
+                return Results.Json(new SavePageResponse
+                {
+                    Success = true, Path = relPath, VaultId = vaultId, Capture = report, Warning = warning,
+                });
+            }
+            catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+                return Results.StatusCode(499);
             }
             catch (Exception ex)
             {
@@ -216,13 +252,17 @@ public sealed class LocalBackendServer : IDisposable
             }
         });
 
+        static IResult VaultChanged() => Results.Json(
+            new SavePageResponse { Success = false, Error = "收藏库已切换，请重新选择保存位置" }, statusCode: 409);
+
         // POST /api/open-file — 在桌面端打开指定 Vault 内文件
         app.MapPost("/api/open-file", (HttpContext ctx, OpenFileRequest req) =>
         {
-            if (!IsExtensionAuthorized(ctx, "open-file"))
-                return Results.Json(new { received = false, error = "未授权" });
-
-            var vault = _state.Vault;
+            var (vault, vaultId) = _state.GetActiveVault();
+            if (!IsExtensionAuthorized(ctx, "open-file", req.VaultId ?? vaultId))
+                return Results.Json(new { received = false, error = "收藏库或连接已变化，请刷新后重试" });
+            if (req.VaultId != null && req.VaultId != vaultId)
+                return Results.Json(new { received = false, error = "收藏库已切换，请切回原收藏库后打开" }, statusCode: 409);
             if (vault == null)
                 return Results.Json(new { received = false, error = "尚未打开 Vault" });
 
@@ -230,8 +270,11 @@ public sealed class LocalBackendServer : IDisposable
             if (!vault.IsPathSafe(path) || !vault.FileExists(path))
                 return Results.Json(new { received = false, error = "文件不存在或路径越界" });
 
-            _state.BroadcastEvent("file:open-requested", new { path });
-            _state.ActivateWindowHandler?.Invoke();
+            if (!_state.TryUseActiveVault(vault, () =>
+            {
+                _state.BroadcastEvent("file:open-requested", new { path, vaultId });
+                _state.ActivateWindowHandler?.Invoke();
+            })) return Results.Json(new { received = false, error = "收藏库已切换，请切回原收藏库后打开" }, statusCode: 409);
             return Results.Json(new { received = true, path });
         });
     }
@@ -240,6 +283,40 @@ public sealed class LocalBackendServer : IDisposable
     {
         bool Auth(HttpContext ctx) => IsInternalAuthorized(ctx);
         static IResult Deny() => Results.Json(new { error = "unauthorized" }, statusCode: 401);
+
+        IResult MutateDocument(HttpContext ctx, Func<VaultService, IResult> operation)
+        {
+            if (!Auth(ctx)) return Deny();
+            var vault = GetRequestVault(ctx);
+            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
+            try
+            {
+                IResult? result = null;
+                return _state.TryUseActiveVault(vault, () => result = operation(vault))
+                    ? result!
+                    : Results.Json(new { error = "收藏库已切换。", code = "vault-changed" }, statusCode: 409);
+            }
+            catch (DocumentChangedException ex)
+            {
+                return Results.Json(new { error = ex.Message, code = "document-changed" }, statusCode: 409);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
+        }
+
+        IResult SaveDocumentResult(string path, VaultDocument doc, bool includeVault)
+        {
+            _state.ClearLivePreviewBuffer(path);
+            _state.Git?.MarkDirty();
+            var meta = MetaExtractor.Extract(doc.Html) ?? HtmlDocumentMeta.CreateDefault(Path.GetFileNameWithoutExtension(path));
+            return Results.Json(new
+            {
+                success = true, path, meta, doc.Html, doc.Version, doc.SizeBytes, doc.LastModified,
+                vault = includeVault ? _state.BuildVaultSnapshot() : null,
+            }, JsonOpts);
+        }
 
         // Bootstrap
         app.MapGet("/internal/bootstrap", (HttpContext ctx) =>
@@ -267,14 +344,21 @@ public sealed class LocalBackendServer : IDisposable
             if (string.IsNullOrWhiteSpace(picked))
                 return Results.Json(new { cancelled = true }, JsonOpts);
 
-            var snap = _state.OpenVault(picked);
-            return Results.Json(new
+            try
             {
-                cancelled = false,
-                vault = snap,
-                git = _state.Git?.GetOverview(),
-                settings = _state.Settings,
-            }, JsonOpts);
+                var snap = _state.OpenVault(picked);
+                return Results.Json(new
+                {
+                    cancelled = false,
+                    vault = snap,
+                    git = _state.Git?.GetOverview(),
+                    settings = _state.Settings,
+                }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
         });
 
         app.MapPost("/internal/vault/open", (HttpContext ctx, PathRequest req) =>
@@ -311,27 +395,32 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/file", (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
+            var vault = GetRequestVault(ctx);
             if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
             var path = VaultService.NormalizeRelPath(ctx.Request.Query["path"].ToString());
             try
             {
                 var full = vault.GetFullPath(path);
                 if (!File.Exists(full)) return Results.Json(new { error = $"文件不存在: {path}" }, statusCode: 404);
-                var html = vault.ReadHtml(path);
-                var meta = MetaExtractor.Extract(html)
+                var document = vault.ReadVersionedDocument(path);
+                var meta = MetaExtractor.Extract(document.Html)
                     ?? HtmlDocumentMeta.CreateDefault(Path.GetFileNameWithoutExtension(path));
-                var fi = new FileInfo(full);
-                vault.RecordRecentFile(path);
+                if (ctx.Request.Query["recent"].ToString() != "false")
+                    _state.TryUseActiveVault(vault, () => vault.RecordRecentFile(path));
                 return Results.Json(new
                 {
                     relativePath = path,
-                    fileName = fi.Name,
-                    html,
+                    fileName = Path.GetFileName(full),
                     meta,
-                    sizeBytes = fi.Length,
-                    lastModified = fi.LastWriteTimeUtc,
+                    document.Html,
+                    document.Version,
+                    document.SizeBytes,
+                    document.LastModified,
                 }, JsonOpts);
+            }
+            catch (FileNotFoundException)
+            {
+                return Results.Json(new { error = "文件已被删除或移动。" }, statusCode: 404);
             }
             catch (Exception ex)
             {
@@ -340,12 +429,7 @@ public sealed class LocalBackendServer : IDisposable
         });
 
         app.MapPost("/internal/file/create", (HttpContext ctx, CreateFileRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var rawName = string.IsNullOrWhiteSpace(req.FileName)
                     ? $"新页面_{DateTime.Now:yyyyMMdd_HHmmss}"
@@ -368,171 +452,95 @@ public sealed class LocalBackendServer : IDisposable
                 var createdPath = vault.CreateHtml(relPath, templateHtml, meta);
                 _state.Git?.MarkDirty();
                 return Results.Json(new { path = createdPath, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+            }));
 
         app.MapPut("/internal/file/save", (HttpContext ctx, SaveFileRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var norm = VaultService.NormalizeRelPath(req.Path);
-                vault.SaveHtml(norm, req.Html ?? "", req.Meta);
-                _state.ClearLivePreviewBuffer(norm);
-                _state.Git?.MarkDirty();
-                var freshMeta = vault.ReadMeta(norm);
-                return Results.Json(new
-                {
-                    success = true,
-                    path = norm,
-                    meta = freshMeta,
-                }, JsonOpts);
-            }
-            catch (Exception ex)
+                var document = vault.SaveVersionedDocument(norm, req.Html ?? "", req.Meta, req.ExpectedVersion);
+                return SaveDocumentResult(norm, document, includeVault: false);
+            }));
+
+        app.MapPost("/internal/file/save-copy", (HttpContext ctx, SaveFileRequest req) =>
+            MutateDocument(ctx, vault =>
             {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+                var original = VaultService.NormalizeRelPath(req.Path);
+                vault.GetFullPath(original);
+                var prefix = Path.ChangeExtension(original, null);
+                var extension = Path.GetExtension(original);
+                var path = $"{prefix} (草稿){extension}";
+                for (var i = 2; vault.FileExists(path); i++)
+                    path = $"{prefix} (草稿 {i}){extension}";
+                var meta = MetaExtractor.Extract(req.Html ?? "") ?? HtmlDocumentMeta.CreateDefault(Path.GetFileNameWithoutExtension(path));
+                meta.Id = Guid.NewGuid().ToString("N")[..12];
+                meta.Title += "（草稿）";
+                meta.Pinned = false;
+                vault.CreateHtml(path, req.Html ?? "", meta);
+                return SaveDocumentResult(path, vault.ReadVersionedDocument(path), includeVault: true);
+            }));
 
         app.MapPut("/internal/file/meta", (HttpContext ctx, UpdateMetaRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var norm = VaultService.NormalizeRelPath(req.Path);
-                var savedMeta = vault.UpdateMetadata(norm, req.Meta, req.CurrentHtml);
-                var updatedHtml = vault.ReadHtml(norm);
-                _state.ClearLivePreviewBuffer(norm);
-                _state.Git?.MarkDirty();
-                return Results.Json(new
-                {
-                    meta = savedMeta,
-                    html = updatedHtml,
-                    vault = _state.BuildVaultSnapshot(),
-                }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+                var document = vault.PatchDocumentMetadata(norm, req.Meta, req.ExpectedVersion);
+                return SaveDocumentResult(norm, document, includeVault: true);
+            }));
 
         app.MapPost("/internal/file/pin", (HttpContext ctx, PinFileRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var norm = VaultService.NormalizeRelPath(req.Path);
-                var meta = vault.TogglePin(norm, req.CurrentHtml);
-                var html = vault.ReadHtml(norm);
-                _state.Git?.MarkDirty();
-                return Results.Json(new { meta, html, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+                var document = vault.PatchDocumentMetadata(norm, null, req.ExpectedVersion);
+                return SaveDocumentResult(norm, document, includeVault: true);
+            }));
 
         app.MapPost("/internal/file/duplicate", (HttpContext ctx, PathRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var copyPath = vault.DuplicateFile(req.Path);
                 _state.Git?.MarkDirty();
                 return Results.Json(new { path = copyPath, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+            }));
 
         app.MapPost("/internal/file/rename", (HttpContext ctx, RenameRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var newPath = vault.RenameOrMove(req.FromPath, req.ToPath);
                 _state.ClearLivePreviewBuffer(req.FromPath);
                 _state.Git?.MarkDirty();
                 return Results.Json(new { fromPath = VaultService.NormalizeRelPath(req.FromPath), toPath = newPath, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+            }));
 
         app.MapDelete("/internal/file", (HttpContext ctx) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            var path = VaultService.NormalizeRelPath(ctx.Request.Query["path"].ToString());
-            try
+            MutateDocument(ctx, vault =>
             {
+                var path = VaultService.NormalizeRelPath(ctx.Request.Query["path"].ToString());
                 vault.DeletePath(path);
                 _state.ClearLivePreviewBuffer(path);
                 _state.Git?.MarkDirty();
                 return Results.Json(new { deleted = path, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+            }));
 
         app.MapPost("/internal/folder/create", (HttpContext ctx, PathRequest req) =>
-        {
-            if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
-
-            try
+            MutateDocument(ctx, vault =>
             {
                 var created = vault.CreateFolder(req.Path);
                 _state.Git?.MarkDirty();
                 return Results.Json(new { path = created, vault = _state.BuildVaultSnapshot() }, JsonOpts);
-            }
-            catch (Exception ex)
-            {
-                return Results.Json(new { error = ex.Message }, statusCode: 400);
-            }
-        });
+            }));
 
         app.MapPost("/internal/file/import", (HttpContext ctx, ImportFilesRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
+            var vault = GetRequestVault(ctx);
+            var vaultId = GetRequestVaultId(ctx);
             if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             try
             {
-                var imported = vault.ImportExternalFiles(req.SourcePaths ?? [], req.TargetFolder);
-                if (imported.Count > 0) _state.Git?.MarkDirty();
-                return Results.Json(new { imported, vault = _state.BuildVaultSnapshot() }, JsonOpts);
+                return ImportFiles(vault, vaultId, req.SourcePaths ?? [], req.TargetFolder, ctx.RequestAborted);
             }
             catch (Exception ex)
             {
@@ -540,10 +548,49 @@ public sealed class LocalBackendServer : IDisposable
             }
         });
 
+        app.MapPost("/internal/file/pick-import", async (HttpContext ctx, ImportFilesRequest req) =>
+        {
+            if (!Auth(ctx)) return Deny();
+            var vault = GetRequestVault(ctx);
+            var vaultId = GetRequestVaultId(ctx);
+            if (vault == null) return Results.Json(new { error = "请先打开收藏库" }, statusCode: 400);
+            if (_state.PickHtmlFilesHandler == null) return Results.Json(new { cancelled = true }, JsonOpts);
+            try
+            {
+                var paths = await _state.PickHtmlFilesHandler();
+                if (paths is not { Length: > 0 }) return Results.Json(new { cancelled = true }, JsonOpts);
+                return ImportFiles(vault, vaultId, paths, req.TargetFolder, ctx.RequestAborted);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
+        });
+
+        IResult ImportFiles(VaultService vault, string? vaultId, IEnumerable<string> paths, string? folder, CancellationToken ct)
+        {
+            IResult? response = null;
+            if (!_state.TryUseActiveVault(vault, () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var result = vault.ImportHtmlFiles(paths, folder);
+                if (result.Imported.Count > 0) _state.Git?.MarkDirty();
+                response = Results.Json(new
+                {
+                    cancelled = false,
+                    imported = result.Imported,
+                    result,
+                    vaultId,
+                    vault = _state.BuildVaultSnapshot(),
+                }, JsonOpts);
+            })) return Results.Json(new { error = "收藏库已切换，请重新选择导入位置" }, statusCode: 409);
+            return response!;
+        }
+
         app.MapPost("/internal/file/open-external", (HttpContext ctx, PathRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
+            var vault = GetRequestVault(ctx);
             if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             try
@@ -564,7 +611,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/file/reveal", (HttpContext ctx, PathRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
+            var vault = GetRequestVault(ctx);
             if (vault == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             try
@@ -589,7 +636,10 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPut("/internal/preview/buffer", (HttpContext ctx, PreviewBufferRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var rev = _state.SetLivePreviewBuffer(req.Path, req.Html ?? "");
+            var vault = GetRequestVault(ctx);
+            long rev = 0;
+            if (vault == null || !_state.TryUseActiveVault(vault, () => rev = _state.SetLivePreviewBuffer(req.Path, req.Html ?? "")))
+                return Results.Json(new { error = "收藏库已切换。" }, statusCode: 409);
             var encodedPath = EncodeUrlPath(VaultService.NormalizeRelPath(req.Path));
             return Results.Json(new
             {
@@ -602,7 +652,9 @@ public sealed class LocalBackendServer : IDisposable
         {
             if (!Auth(ctx)) return Deny();
             var path = ctx.Request.Query["path"].ToString();
-            if (!string.IsNullOrWhiteSpace(path)) _state.ClearLivePreviewBuffer(path);
+            var vault = GetRequestVault(ctx);
+            if (vault != null && !string.IsNullOrWhiteSpace(path))
+                _state.TryUseActiveVault(vault, () => _state.ClearLivePreviewBuffer(path));
             return Results.Json(new { success = true }, JsonOpts);
         });
 
@@ -610,20 +662,22 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/search", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            if (vault == null) return Results.Json(new { results = Array.Empty<object>() }, JsonOpts);
+            var vault = GetRequestVault(ctx);
+            if (vault == null) return Results.Json(new { results = Array.Empty<object>(), hasMore = false }, JsonOpts);
 
             var q = ctx.Request.Query["q"].ToString();
             var scope = ctx.Request.Query["scope"].ToString();
-            var results = await Task.Run(() => vault.SearchContent(q, string.IsNullOrWhiteSpace(scope) ? null : scope, maxResults: 40));
-            return Results.Json(new { results }, JsonOpts);
+            var results = await Task.Run(() => vault.SearchContent(q, string.IsNullOrWhiteSpace(scope) ? null : scope,
+                maxResults: 41, cancellationToken: ctx.RequestAborted), ctx.RequestAborted);
+            return Results.Json(new { results = results.Take(40), hasMore = results.Count > 40 }, JsonOpts);
         });
 
         // Web Scrape
         app.MapPost("/internal/scrape", async (HttpContext ctx, ScrapePageRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
+            var vault = GetRequestVault(ctx);
+            var vaultId = GetRequestVaultId(ctx);
             if (vault == null) return Results.Json(new { error = "请先打开 Vault" }, statusCode: 400);
 
             var url = (req.Url ?? "").Trim();
@@ -643,26 +697,33 @@ public sealed class LocalBackendServer : IDisposable
                 : (string.IsNullOrWhiteSpace(res.Title) ? "未命名页面" : res.Title);
             var safeName = SanitizeFileName(title, 65);
             var folder = VaultService.NormalizeRelPath(req.Folder ?? "");
-            var fileName = $"{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}.html";
-            var relPath = string.IsNullOrEmpty(folder) ? fileName : $"{folder}/{fileName}";
 
             var meta = HtmlDocumentMeta.CreateDefault(title);
             meta.SourceUrl = url;
             meta.Tags = req.Tags ?? [];
             meta.Description = req.Description?.Trim();
 
-            vault.CreateHtml(relPath, res.Html, meta);
-            _state.Git?.MarkDirty();
-
-            return Results.Json(new
+            IResult? response = null;
+            if (!_state.TryUseActiveVault(vault, () =>
             {
-                path = relPath,
-                title,
-                warning = res.Warning,
-                inlinedStylesheets = res.InlinedStylesheets,
-                inlinedImages = res.InlinedImages,
-                vault = _state.BuildVaultSnapshot(),
-            }, JsonOpts);
+                ctx.RequestAborted.ThrowIfCancellationRequested();
+                var path = NextArchivePath(vault, folder, safeName);
+                vault.CreateHtml(path, res.Html, meta);
+                _state.Git?.MarkDirty();
+
+                response = Results.Json(new
+                {
+                    path,
+                    title,
+                    vaultId,
+                    warning = res.Warning ?? (res.Capture.IsPartial ? "部分资源仍依赖网络，离线打开时可能缺失" : null),
+                    inlinedStylesheets = res.InlinedStylesheets,
+                    inlinedImages = res.InlinedImages,
+                    capture = res.Capture,
+                    vault = _state.BuildVaultSnapshot(),
+                }, JsonOpts);
+            })) return Results.Json(new { error = "收藏库已切换，请重新提交抓取" }, statusCode: 409);
+            return response!;
         });
 
         // ─── Git Endpoints ───
@@ -670,7 +731,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/git/overview", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
             var overview = await Task.Run(() => git.GetOverview());
             return Results.Json(overview, JsonOpts);
@@ -679,8 +740,8 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/git/config", async (HttpContext ctx, GitConfigRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var vault = _state.Vault;
-            var git = _state.Git;
+            var vault = GetRequestVault(ctx);
+            var git = GetRequestGit(ctx);
             if (vault == null || git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             git.SetInsecureTlsHosts(req.InsecureTlsHosts ?? []);
@@ -711,7 +772,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/git/commit", async (HttpContext ctx, GitCommitRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             var msg = (req.Message ?? "").Trim();
@@ -727,19 +788,37 @@ public sealed class LocalBackendServer : IDisposable
             }, JsonOpts);
         });
 
+        app.MapPost("/internal/git/resolve", async (HttpContext ctx, ResolveGitConflictRequest req) =>
+        {
+            if (!Auth(ctx)) return Deny();
+            var git = GetRequestGit(ctx);
+            if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
+
+            var result = await Task.Run(() => git.ResolveMergeConflict(req.Path ?? ""));
+            return Results.Json(new
+            {
+                result.Success,
+                result.Message,
+                overview = await Task.Run(() => git.GetOverview()),
+            }, JsonOpts);
+        });
+
         app.MapPost("/internal/git/pull", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             var result = await git.PullAsync();
+            var overview = await Task.Run(() => git.GetOverview());
+            if (overview.MergeInProgress)
+                _state.BroadcastEvent("vault:changed", new { vaultId = GetRequestVaultId(ctx), reason = "git-merge-conflict" });
             return Results.Json(new
             {
                 result.Success,
                 result.Message,
                 result.InsecureTlsSuggestion,
-                overview = await Task.Run(() => git.GetOverview()),
+                overview,
                 vault = _state.BuildVaultSnapshot(),
             }, JsonOpts);
         });
@@ -747,7 +826,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/git/push", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             var result = await git.PushAsync();
@@ -763,10 +842,12 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/git/abort-merge", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
 
             var result = await Task.Run(() => git.AbortMerge());
+            if (result.Success)
+                _state.BroadcastEvent("vault:changed", new { vaultId = GetRequestVaultId(ctx), reason = "git-abort-merge" });
             return Results.Json(new
             {
                 result.Success,
@@ -779,7 +860,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapPost("/internal/git/allow-tls-host", (HttpContext ctx, AllowTlsHostRequest req) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
             git.AddInsecureTlsHost(req.Host);
             return Results.Json(new { success = true, overview = git.GetOverview() }, JsonOpts);
@@ -788,7 +869,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/git/log", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { commits = Array.Empty<object>() }, JsonOpts);
             var count = int.TryParse(ctx.Request.Query["count"], out var c) ? Math.Clamp(c, 1, 200) : 60;
             var commits = await Task.Run(() => git.GetLog(count));
@@ -798,7 +879,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/git/commit-detail", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { error = "未打开 Vault" }, statusCode: 400);
             var sha = ctx.Request.Query["sha"].ToString();
             var detail = await Task.Run(() => git.GetCommitDetail(sha));
@@ -809,7 +890,7 @@ public sealed class LocalBackendServer : IDisposable
         app.MapGet("/internal/git/diff", async (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
-            var git = _state.Git;
+            var git = GetRequestGit(ctx);
             if (git == null) return Results.Json(new { diff = "" }, JsonOpts);
             var path = ctx.Request.Query["path"].ToString();
             var diff = await Task.Run(() => git.GetWorkingFileDiff(path));
@@ -986,7 +1067,8 @@ public sealed class LocalBackendServer : IDisposable
                 {
                     var full = vault.GetFullPath(norm);
                     if (!File.Exists(full)) return Results.NotFound("File not found");
-                    html = File.ReadAllText(full, Encoding.UTF8);
+                    try { html = vault.ReadHtml(norm); }
+                    catch (FileNotFoundException) { return Results.NotFound("File not found"); }
                 }
 
                 var injected = InjectPreviewBridge(html, norm);
@@ -1027,6 +1109,7 @@ public sealed class LocalBackendServer : IDisposable
   }
   window.addEventListener('scroll', saveScroll, { passive: true });
   window.addEventListener('DOMContentLoaded', function(){
+    if (window.location.hash) return;
     try {
       var saved = parseFloat(sessionStorage.getItem(scrollKey) || '0');
       if (saved > 0) requestAnimationFrame(function(){ window.scrollTo(0, saved); });
@@ -1036,20 +1119,32 @@ public sealed class LocalBackendServer : IDisposable
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
     var raw = (a.getAttribute('href') || '').trim();
-    if (!raw || raw.charAt(0) === '#' || /^javascript:/i.test(raw)) return;
-    e.preventDefault();
+    if (!raw || /^javascript:/i.test(raw)) return;
     try {
-      var resolved = new URL(raw, window.location.href);
+      if (raw.charAt(0) === '#') {
+        e.preventDefault();
+        var name = decodeURIComponent(raw.slice(1));
+        var target = document.getElementById(name) || document.getElementsByName(name)[0];
+        if (target) target.scrollIntoView();
+        else if (!name) window.scrollTo(0, 0);
+        var current = new URL(window.location.href);
+        current.hash = raw;
+        history.replaceState(history.state, '', current.href);
+        return;
+      }
+      var resolved = new URL(raw, document.baseURI);
       if (resolved.origin === window.location.origin && resolved.pathname.indexOf('/vault/') === 0) {
+        e.preventDefault();
         var targetRel = decodeURIComponent(resolved.pathname.slice('/vault/'.length));
         if (/\.html?$/i.test(targetRel)) {
-          window.parent.postMessage({ type: 'wf-preview:open-vault-file', path: targetRel }, '*');
+          window.parent.postMessage({ type: 'wf-preview:open-vault-file', path: targetRel, fragment: resolved.hash }, '*');
           return;
         }
         window.parent.postMessage({ type: 'wf-preview:open-vault-external', path: targetRel }, '*');
         return;
       }
       if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+        e.preventDefault();
         window.parent.postMessage({ type: 'wf-preview:open-external', url: resolved.href }, '*');
       }
     } catch(err){}
@@ -1092,7 +1187,11 @@ public sealed class LocalBackendServer : IDisposable
 
     // ═══════ 鉴权与辅助 ═══════
 
-    private bool IsExtensionAuthorized(HttpContext ctx, string endpoint)
+    private string ExtensionTokenFor(string? vaultId) =>
+        Convert.ToHexString(HMACSHA256.HashData(Convert.FromHexString(_extensionToken), Encoding.UTF8.GetBytes(vaultId ?? "")))
+            .ToLowerInvariant();
+
+    private bool IsExtensionAuthorized(HttpContext ctx, string endpoint, string? vaultId)
     {
         var origin = ctx.Request.Headers.Origin.ToString();
         var fromExtension = origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
@@ -1107,10 +1206,23 @@ public sealed class LocalBackendServer : IDisposable
         if (string.IsNullOrEmpty(provided))
             provided = ctx.Request.Query["token"].ToString();
 
-        var ok = FixedTimeTokenEquals(provided, _extensionToken);
+        var ok = (vaultId == null || vaultId.Length == 32) && FixedTimeTokenEquals(provided, ExtensionTokenFor(vaultId));
         if (!ok) LogApi($"拒绝 {endpoint}：扩展令牌不匹配（origin={origin}）");
         return ok;
     }
+
+    private static readonly object RequestVaultKey = new();
+    private static readonly object RequestGitKey = new();
+    private static readonly object RequestVaultIdKey = new();
+
+    private static VaultService? GetRequestVault(HttpContext ctx) =>
+        ctx.Items.TryGetValue(RequestVaultKey, out var vault) ? vault as VaultService : null;
+
+    private static GitSyncService? GetRequestGit(HttpContext ctx) =>
+        ctx.Items.TryGetValue(RequestGitKey, out var git) ? git as GitSyncService : null;
+
+    private static string? GetRequestVaultId(HttpContext ctx) =>
+        ctx.Items.TryGetValue(RequestVaultIdKey, out var id) ? id as string : null;
 
     private bool IsInternalAuthorized(HttpContext ctx)
     {
@@ -1130,6 +1242,16 @@ public sealed class LocalBackendServer : IDisposable
 
     private static string EncodeUrlPath(string relPath)
         => string.Join("/", relPath.Split('/').Select(Uri.EscapeDataString));
+
+    private static string NextArchivePath(VaultService vault, string folder, string safeName)
+    {
+        var prefix = string.IsNullOrEmpty(folder) ? "" : $"{folder}/";
+        var stem = $"{prefix}{safeName}_{DateTime.Now:yyyyMMdd_HHmmss}";
+        var path = $"{stem}.html";
+        for (var suffix = 2; vault.FileExists(path); suffix++)
+            path = $"{stem}_{suffix}.html";
+        return path;
+    }
 
     private static string SanitizeFileName(string name, int maxLen)
     {
@@ -1189,6 +1311,7 @@ public class PingResponse
     [JsonPropertyName("version")] public string Version { get; set; } = "3.0.0";
     [JsonPropertyName("vaultOpen")] public bool VaultOpen { get; set; }
     [JsonPropertyName("vaultName")] public string VaultName { get; set; } = "";
+    [JsonPropertyName("vaultId")] public string? VaultId { get; set; }
 }
 
 public class SavePageRequest
@@ -1199,6 +1322,8 @@ public class SavePageRequest
     [JsonPropertyName("sourceUrl")] public string? SourceUrl { get; set; }
     [JsonPropertyName("description")] public string? Description { get; set; }
     [JsonPropertyName("folder")] public string? Folder { get; set; }
+    [JsonPropertyName("vaultId")] public string? VaultId { get; set; }
+    [JsonPropertyName("inlineResources")] public bool? InlineResources { get; set; }
 }
 
 public class SavePageResponse
@@ -1206,18 +1331,22 @@ public class SavePageResponse
     [JsonPropertyName("success")] public bool Success { get; set; }
     [JsonPropertyName("path")] public string? Path { get; set; }
     [JsonPropertyName("error")] public string? Error { get; set; }
+    [JsonPropertyName("vaultId")] public string? VaultId { get; set; }
+    [JsonPropertyName("capture")] public ArchiveCaptureReport? Capture { get; set; }
+    [JsonPropertyName("warning")] public string? Warning { get; set; }
 }
 
 public class OpenFileRequest
 {
     [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("vaultId")] public string? VaultId { get; set; }
 }
 
 public record PathRequest(string Path);
 public record CreateFileRequest(string? Folder, string? FileName, string? Title, string? TemplateId);
-public record SaveFileRequest(string Path, string? Html, HtmlDocumentMeta? Meta);
-public record UpdateMetaRequest(string Path, HtmlDocumentMeta Meta, string? CurrentHtml);
-public record PinFileRequest(string Path, string? CurrentHtml);
+public record SaveFileRequest(string Path, string? Html, HtmlDocumentMeta? Meta, string? ExpectedVersion = null);
+public record UpdateMetaRequest(string Path, HtmlDocumentMeta Meta, string? ExpectedVersion = null);
+public record PinFileRequest(string Path, string? ExpectedVersion = null);
 public record RenameRequest(string FromPath, string ToPath);
 public record ImportFilesRequest(List<string>? SourcePaths, string? TargetFolder);
 public record PreviewBufferRequest(string Path, string? Html);
@@ -1233,6 +1362,7 @@ public record GitConfigRequest(
     bool AutoPullOnStartup,
     List<string>? InsecureTlsHosts);
 public record GitCommitRequest(string Message);
+public record ResolveGitConflictRequest(string? Path);
 public record AllowTlsHostRequest(string Host);
 public record ExternalTerminalRequest(string? Shell);
 public record SettingsPatchRequest(

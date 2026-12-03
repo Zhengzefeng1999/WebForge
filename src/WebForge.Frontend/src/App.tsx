@@ -7,17 +7,18 @@ import {
   FileCode2,
   Info,
   Save,
-  WrapText,
   X,
   Radio,
 } from 'lucide-react';
-import { api, getBootConfig, postNative } from './api';
+import { api, ApiError, getBootConfig, postNative, setApiVaultId } from './api';
 import { applyThemeToDocument, getThemeById } from './themes';
 import type {
   AppSettings,
   GitOverview,
   HtmlDocumentMeta,
+  ImportResult,
   OpenTab,
+  SavedDocument,
   ToastItem,
   VaultSnapshot,
   VaultTreeNode,
@@ -75,6 +76,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   previewViewport: 'desktop',
 };
 
+const WEBFORGE_METADATA = /^[\uFEFF\s]*<?<!--webforge\s*\r?\n[\s\S]*?-->/;
+
+function replaceDocumentMetadata(draft: string, saved: string) {
+  const block = saved.match(WEBFORGE_METADATA)?.[0];
+  if (!block) return draft;
+  return WEBFORGE_METADATA.test(draft)
+    ? draft.replace(WEBFORGE_METADATA, () => block)
+    : `${block}\n${draft}`;
+}
+
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -85,7 +96,7 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(getBootConfig().maximized);
 
   // 工作区核心状态
-  const [openTabs, setOpenTabs] = useState<OpenTab[]>([]);
+  const [openTabs, setOpenTabsState] = useState<OpenTab[]>([]);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   const [editorExternalVersion, setEditorExternalVersion] = useState(0);
   const [cursorPos, setCursorPos] = useState({ line: 1, column: 1 });
@@ -97,10 +108,15 @@ export const App: React.FC = () => {
   const [selectedNodePath, setSelectedNodePath] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchScope, setSearchScope] = useState<string | null>(null);
+  const [contentRevision, setContentRevision] = useState(0);
+  const [searchTextRequest, setSearchTextRequest] = useState<{ query: string }>();
+  const [mainWidth, setMainWidth] = useState(window.innerWidth);
+  const [narrowSplitView, setNarrowSplitView] = useState<'source' | 'preview'>('source');
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [metaDrawerOpen, setMetaDrawerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [switchingVault, setSwitchingVault] = useState(false);
 
   // 弹窗与提示
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -114,6 +130,10 @@ export const App: React.FC = () => {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  const [saveConflict, setSaveConflict] = useState<{
+    path: string; title: string; vaultId?: string | null; disk: { html: string; version: string } | null;
+  } | null>(null);
+  const [resolvingSaveConflict, setResolvingSaveConflict] = useState(false);
 
   const activeTheme = useMemo(() => getThemeById(settings.themeId), [settings.themeId]);
   const activeTab = useMemo(
@@ -123,16 +143,51 @@ export const App: React.FC = () => {
 
   // Refs 给防抖/WebSocket/快捷键使用，避免闭包陈旧值
   const openTabsRef = useRef(openTabs);
-  openTabsRef.current = openTabs;
+  const setOpenTabs = useCallback((updater: OpenTab[] | ((tabs: OpenTab[]) => OpenTab[])) => {
+    const next = typeof updater === 'function' ? updater(openTabsRef.current) : updater;
+    openTabsRef.current = next;
+    setOpenTabsState(next);
+  }, []);
   const activeTabPathRef = useRef(activeTabPath);
   activeTabPathRef.current = activeTabPath;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const vaultRef = useRef(vault);
   vaultRef.current = vault;
-  const previewTimersRef = useRef<Map<string, number>>(new Map());
   const openSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const vaultSwitchRef = useRef(false);
+  const docOperationsRef = useRef(new Map<string, Promise<unknown>>());
+  const mainRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+
+  const updateVaultSnapshot = useCallback((snapshot: VaultSnapshot) => {
+    if (snapshot.vaultId !== vaultRef.current.vaultId) return false;
+    setVault(snapshot);
+    return true;
+  }, []);
+
+  const enqueueDocumentOperation = useCallback(<T,>(path: string, operation: () => Promise<T>) => {
+    const vaultId = vaultRef.current.vaultId;
+    const key = `${vaultId}:${path}`;
+    const pending = docOperationsRef.current;
+    const run = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() => {
+      if (vaultId !== vaultRef.current.vaultId) throw new ApiError('收藏库已切换。', 409, 'vault-changed');
+      return operation();
+    });
+    pending.set(key, run);
+    const cleanup = () => { if (pending.get(key) === run) pending.delete(key); };
+    void run.then(cleanup, cleanup);
+    return run;
+  }, []);
+
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const observer = new ResizeObserver(([entry]) => setMainWidth(entry.contentRect.width));
+    observer.observe(main);
+    return () => observer.disconnect();
+  }, [booting]);
 
   // ═══════ Toast 通知 ═══════
 
@@ -171,18 +226,22 @@ export const App: React.FC = () => {
   // ═══════ 打开文件 / 保存 / 刷新 ═══════
 
   const openFile = useCallback(
-    async (relativePath: string) => {
+    async (relativePath: string, fragment?: string) => {
+      if (vaultSwitchRef.current) return;
+      const seq = ++openSeqRef.current;
+      const vaultId = vaultRef.current.vaultId;
       const existing = openTabsRef.current.find((t) => t.path === relativePath);
       if (existing) {
+        if (fragment !== undefined)
+          setOpenTabs((tabs) => tabs.map((tab) => tab.path === relativePath ? { ...tab, previewFragment: fragment } : tab));
         setActiveTabPath(existing.path);
         setSelectedNodePath(existing.path);
         return;
       }
 
-      const seq = ++openSeqRef.current;
       try {
         const data = await api.readFile(relativePath);
-        if (seq !== openSeqRef.current) return; // 快速连点时丢弃过期的读取，彻底消除竞态串页
+        if (seq !== openSeqRef.current || vaultId !== vaultRef.current.vaultId) return;
 
         const newTab: OpenTab = {
           path: data.relativePath,
@@ -194,6 +253,8 @@ export const App: React.FC = () => {
           isDirty: false,
           sizeBytes: data.sizeBytes,
           lastModified: data.lastModified,
+          version: data.version,
+          previewFragment: fragment,
           previewRevision: Date.now(),
         };
 
@@ -203,91 +264,118 @@ export const App: React.FC = () => {
         });
         setActiveTabPath(newTab.path);
         setSelectedNodePath(newTab.path);
+        void api.getTree().then(updateVaultSnapshot).catch(() => {});
       } catch (e) {
-        notify('error', '打开文件失败', (e as Error).message);
+        if (vaultId === vaultRef.current.vaultId) notify('error', '打开文件失败', (e as Error).message);
       }
     },
-    [notify]
+    [notify, setOpenTabs, updateVaultSnapshot]
   );
 
   const refreshVault = useCallback(async (reloadCleanTabs = false) => {
     if (!vaultRef.current.isOpen) return;
+    const vaultId = vaultRef.current.vaultId;
+    const request = ++refreshSeqRef.current;
+    setContentRevision((v) => v + 1);
     try {
       const snap = await api.getTree();
-      setVault(snap);
+      if (refreshSeqRef.current !== request || !updateVaultSnapshot(snap)) return;
       api
         .gitOverview()
-        .then(setGit)
+        .then((overview) => { if (vaultId === vaultRef.current.vaultId) setGit(overview); })
         .catch(() => {});
 
-      if (reloadCleanTabs) {
-        const currentTabs = openTabsRef.current;
-        for (const tab of currentTabs) {
-          if (tab.isDirty) continue;
-          try {
-            const fresh = await api.readFile(tab.path);
-            if (fresh.html !== tab.content) {
-              setOpenTabs((prev) =>
-                prev.map((t) =>
-                  t.path === tab.path && !t.isDirty
-                    ? {
-                        ...t,
-                        content: fresh.html,
-                        savedContent: fresh.html,
-                        meta: fresh.meta,
-                        title: fresh.meta.title || t.title,
-                        sizeBytes: fresh.sizeBytes,
-                        lastModified: fresh.lastModified,
-                        previewRevision: Date.now(),
-                      }
-                    : t
-                )
-              );
-              setEditorExternalVersion((v) => v + 1);
-            }
-          } catch {
-            // 文件可能在外部被删
-          }
+      if (!reloadCleanTabs) return;
+      const updates = await Promise.all(openTabsRef.current.map(async (tab) => {
+        try {
+          return { tab, fresh: await api.readFile(tab.path, false), missing: false };
+        } catch (e) {
+          return { tab, fresh: null, missing: e instanceof ApiError && e.status === 404 };
         }
-      }
+      }));
+      if (vaultId !== vaultRef.current.vaultId || refreshSeqRef.current !== request) return;
+      const byPath = new Map(updates.map((entry) => [entry.tab.path, entry]));
+      setOpenTabs((tabs) => tabs.map((tab) => {
+        const entry = byPath.get(tab.path);
+        if (!entry || tab.version !== entry.tab.version) return tab;
+        if (entry.missing) return { ...tab, diskChanged: 'missing' };
+        const fresh = entry.fresh;
+        if (!fresh) return tab;
+        if (fresh.version === tab.version) return tab.diskChanged ? { ...tab, diskChanged: undefined } : tab;
+        if (tab.isDirty) return { ...tab, diskChanged: 'modified' };
+        return {
+          ...tab, version: fresh.version, content: fresh.html, savedContent: fresh.html,
+          meta: fresh.meta, title: fresh.meta.title || tab.title,
+          sizeBytes: fresh.sizeBytes, lastModified: fresh.lastModified,
+          previewRevision: Date.now(), diskChanged: undefined,
+        };
+      }));
+      setEditorExternalVersion((v) => v + 1);
     } catch {
       // ignore
     }
+  }, [setOpenTabs, updateVaultSnapshot]);
+
+  const describeSaveConflict = useCallback(async (tab: OpenTab, vaultId: string | null | undefined) => {
+    let disk: { html: string; version: string } | null = null;
+    try {
+      disk = await api.readFile(tab.path, false);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 404) throw e;
+    }
+    if (vaultId === vaultRef.current.vaultId) setSaveConflict({ path: tab.path, title: tab.title, vaultId, disk });
   }, []);
 
+  const applySavedDocument = useCallback((path: string, submitted: string, res: SavedDocument, metaOnly = false) => {
+    let clean = false;
+    setOpenTabs((tabs) => tabs.map((tab) => {
+      if (tab.path !== path) return tab;
+      const content = metaOnly
+        ? (tab.isDirty ? replaceDocumentMetadata(tab.content, res.html) : res.html)
+        : (tab.content === submitted ? res.html : tab.content);
+      clean = content === res.html;
+      return {
+        ...tab, content, savedContent: res.html, isDirty: !clean, diskChanged: undefined,
+        title: res.meta.title || tab.title, meta: res.meta, version: res.version,
+        sizeBytes: res.sizeBytes, lastModified: res.lastModified, previewRevision: Date.now(),
+      };
+    }));
+    setEditorExternalVersion((v) => v + 1);
+    if (res.vault) updateVaultSnapshot(res.vault);
+    return clean;
+  }, [setOpenTabs, updateVaultSnapshot]);
+
   const saveTab = useCallback(
-    async (tabPath?: string): Promise<boolean> => {
+    async (tabPath?: string, overwriteVersion?: string): Promise<boolean> => {
       const targetPath = tabPath ?? activeTabPathRef.current;
       if (!targetPath) return false;
-      const tab = openTabsRef.current.find((t) => t.path === targetPath);
-      if (!tab) return false;
-
       try {
-        const res = await api.saveFile({ path: tab.path, html: tab.content });
-        setOpenTabs((prev) =>
-          prev.map((t) =>
-            t.path === tab.path
-              ? {
-                  ...t,
-                  savedContent: tab.content,
-                  isDirty: false,
-                  meta: res.meta ?? t.meta,
-                  title: res.meta?.title || t.title,
-                  sizeBytes: new Blob([tab.content]).size,
-                  previewRevision: Date.now(),
-                }
-              : t
-          )
-        );
-        notify('success', `已保存 ${tab.title}`);
-        void refreshVault(false);
-        return true;
+        return await enqueueDocumentOperation(targetPath, async () => {
+          const tab = openTabsRef.current.find((t) => t.path === targetPath);
+          if (!tab) return false;
+          const vaultId = vaultRef.current.vaultId;
+          try {
+            const res = await api.saveFile({ path: tab.path, html: tab.content, expectedVersion: overwriteVersion ?? tab.version });
+            if (vaultId !== vaultRef.current.vaultId) return false;
+            const clean = applySavedDocument(tab.path, tab.content, res);
+            if (clean) notify('success', `已保存 ${tab.title}`);
+            else notify('info', '已保存写入的版本', '刚输入的内容仍保留为草稿。');
+            void refreshVault(false);
+            return clean;
+          } catch (e) {
+            if (e instanceof ApiError && e.code === 'document-changed' && vaultId === vaultRef.current.vaultId) {
+              await describeSaveConflict(tab, vaultId);
+              return false;
+            }
+            throw e;
+          }
+        });
       } catch (e) {
         notify('error', '保存失败', (e as Error).message);
         return false;
       }
     },
-    [notify, refreshVault]
+    [applySavedDocument, describeSaveConflict, enqueueDocumentOperation, notify, refreshVault]
   );
 
   // ═══════ 脏标签保护（关闭标签 / 切换 Vault / 退出应用） ═══════
@@ -310,6 +398,10 @@ export const App: React.FC = () => {
             const ok = await saveTab(d.path);
             if (!ok) return;
           }
+          if (dirty.some(({ path }) => openTabsRef.current.some((tab) => tab.path === path && tab.isDirty))) {
+            notify('warning', '页面还有新的未保存修改');
+            return;
+          }
           await proceed();
         },
         onSecondary: async () => {
@@ -317,11 +409,11 @@ export const App: React.FC = () => {
         },
       });
     },
-    [saveTab]
+    [notify, saveTab]
   );
 
   const forceCloseTab = useCallback((path: string) => {
-    void api.clearPreviewBuffer(path).catch(() => {});
+    void enqueueDocumentOperation(path, () => api.clearPreviewBuffer(path)).catch(() => {});
     setOpenTabs((prev) => {
       const idx = prev.findIndex((t) => t.path === path);
       if (idx < 0) return prev;
@@ -332,7 +424,7 @@ export const App: React.FC = () => {
       }
       return next;
     });
-  }, []);
+  }, [enqueueDocumentOperation, setOpenTabs]);
 
   const requestCloseTab = useCallback(
     (path: string) => {
@@ -347,22 +439,32 @@ export const App: React.FC = () => {
 
   const applyOpenedVault = useCallback(
     (snap: VaultSnapshot, gitOv: GitOverview | null, updatedSettings?: AppSettings) => {
+      if (snap.vaultId === vaultRef.current.vaultId) return;
+      vaultRef.current = snap;
+      setApiVaultId(snap.vaultId);
+      openSeqRef.current++;
+      refreshSeqRef.current++;
       setOpenTabs([]);
       setActiveTabPath(null);
       setSelectedNodePath(null);
       setSelectedTag(null);
       setSearchScope(null);
+      setSearchTextRequest(undefined);
       setMetaDrawerOpen(false);
+      setSaveConflict(null);
       setVault(snap);
       setGit(gitOv);
       if (updatedSettings) setSettings(updatedSettings);
       notify('info', `已打开 Vault：${snap.vaultName}`, `${snap.fileCount} 个页面`);
     },
-    [notify]
+    [notify, setOpenTabs]
   );
 
   const pickVault = useCallback(() => {
     guardDirtyAction(openTabsRef.current, '切换 Vault 前保存修改？', async () => {
+      if (vaultSwitchRef.current) return;
+      vaultSwitchRef.current = true;
+      setSwitchingVault(true);
       try {
         const res = await api.pickVault();
         if (!res.cancelled && res.vault) {
@@ -370,6 +472,9 @@ export const App: React.FC = () => {
         }
       } catch (e) {
         notify('error', '打开 Vault 失败', (e as Error).message);
+      } finally {
+        vaultSwitchRef.current = false;
+        setSwitchingVault(false);
       }
     });
   }, [guardDirtyAction, applyOpenedVault, notify]);
@@ -377,16 +482,44 @@ export const App: React.FC = () => {
   const openVaultByPath = useCallback(
     (path: string) => {
       guardDirtyAction(openTabsRef.current, '切换 Vault 前保存修改？', async () => {
+        if (vaultSwitchRef.current) return;
+        vaultSwitchRef.current = true;
+        setSwitchingVault(true);
         try {
           const res = await api.openVault(path);
           applyOpenedVault(res.vault, res.git, res.settings);
         } catch (e) {
           notify('error', '打开 Vault 失败', (e as Error).message);
+        } finally {
+          vaultSwitchRef.current = false;
+          setSwitchingVault(false);
         }
       });
     },
     [guardDirtyAction, applyOpenedVault, notify]
   );
+
+  const reportImport = useCallback((result: ImportResult) => {
+    const skipped = result.skipped.map((entry) => `${entry.fileName}（${entry.reason}）`);
+    const details = [result.targetFolder || '收藏库根目录', ...skipped, ...result.warnings];
+    notify(skipped.length || result.warnings.length ? 'warning' : 'success',
+      result.imported.length ? `已导入 ${result.imported.length} 个 HTML 文件` : '没有导入文件',
+      details.join(' · '));
+    if (result.imported.length > 0) void refreshVault(false);
+  }, [notify, refreshVault]);
+
+  const pickImport = useCallback(async (targetFolder = '') => {
+    try {
+      const res = await api.pickImport(targetFolder);
+      if (res.vault && !updateVaultSnapshot(res.vault)) return;
+      if (!res.cancelled && res.result) {
+        reportImport(res.result);
+        requestAnimationFrame(() => { if (res.result?.imported[0]) void openFile(res.result.imported[0]); });
+      }
+    } catch (e) {
+      notify('error', '导入 HTML 失败', (e as Error).message);
+    }
+  }, [notify, openFile, reportImport, updateVaultSnapshot]);
 
   // ═══════ 初始 Bootstrap + 事件 WebSocket ═══════
 
@@ -402,6 +535,11 @@ export const App: React.FC = () => {
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data as string) as { type?: string; payload?: Record<string, unknown> };
+            if (msg.payload?.vaultId && msg.payload.vaultId !== vaultRef.current.vaultId) return;
+            const vaultId = vaultRef.current.vaultId;
+            const updateGit = (overview: GitOverview) => {
+              if (vaultId === vaultRef.current.vaultId) setGit(overview);
+            };
             switch (msg.type) {
               case 'vault:changed':
                 void refreshVault(true);
@@ -419,20 +557,18 @@ export const App: React.FC = () => {
                 break;
               }
               case 'files:imported': {
-                const imported = (msg.payload?.imported as string[]) || [];
-                if (imported.length > 0) {
-                  notify('success', `已导入 ${imported.length} 个 HTML 文件`);
-                  void refreshVault(false).then(() => openFile(imported[0]));
-                }
+                const result = msg.payload as unknown as ImportResult | undefined;
+                if (msg.payload?.error) notify('error', '导入 HTML 失败', String(msg.payload.error));
+                if (result?.imported) reportImport(result);
                 break;
               }
               case 'git:auto-committed':
-                api.gitOverview().then(setGit).catch(() => {});
+                api.gitOverview().then(updateGit).catch(() => {});
                 break;
               case 'git:auto-pulled': {
                 const ok = Boolean(msg.payload?.success);
                 const text = String(msg.payload?.message || '');
-                api.gitOverview().then(setGit).catch(() => {});
+                api.gitOverview().then(updateGit).catch(() => {});
                 if (ok && !text.includes('已是最新')) {
                   notify('info', `启动自动 Pull：${text}`);
                   void refreshVault(true);
@@ -476,6 +612,8 @@ export const App: React.FC = () => {
         if (disposed) return;
         setApiPort(data.apiPort);
         setSettings(data.settings);
+        vaultRef.current = data.vault;
+        setApiVaultId(data.vault.vaultId);
         setVault(data.vault);
         setGit(data.git);
         setBooting(false);
@@ -497,23 +635,35 @@ export const App: React.FC = () => {
         // ignore
       }
     };
-  }, [guardDirtyAction, notify, openFile, refreshVault]);
+  }, [guardDirtyAction, notify, openFile, refreshVault, reportImport]);
 
   // ═══════ 编辑器输入 → 220ms 防抖推送内存实时预览缓冲 ═══════
 
-  const pushPreviewBuffer = useCallback((path: string, html: string) => {
-    api
-      .updatePreviewBuffer(path, html)
-      .then((res) => {
-        setOpenTabs((prev) =>
-          prev.map((t) => (t.path === path ? { ...t, previewRevision: res.revision } : t))
-        );
-      })
-      .catch(() => {});
-  }, []);
+  const syncPreview = useCallback((path: string) => {
+    const vaultId = vaultRef.current.vaultId;
+    void enqueueDocumentOperation(path, async () => {
+      const tab = openTabsRef.current.find((item) => item.path === path);
+      if (!tab) return;
+      let revision = Date.now();
+      if (tab.isDirty)
+        revision = (await api.updatePreviewBuffer(path, tab.content)).revision;
+      else
+        await api.clearPreviewBuffer(path);
+      if (vaultId !== vaultRef.current.vaultId) return;
+      setOpenTabs((tabs) => tabs.map((item) =>
+        item.path === path && item.content === tab.content ? { ...item, previewRevision: revision } : item));
+    }).catch(() => {});
+  }, [enqueueDocumentOperation, setOpenTabs]);
+
+  useEffect(() => {
+    if (!activeTab?.path || settings.viewMode === 'source') return;
+    const timer = window.setTimeout(() => syncPreview(activeTab.path), 220);
+    return () => window.clearTimeout(timer);
+  }, [activeTab?.path, activeTab?.content, activeTab?.isDirty, settings.viewMode, narrowSplitView, syncPreview]);
 
   const handleEditorChange = useCallback(
     (path: string, newContent: string) => {
+      if (vaultSwitchRef.current) return;
       setOpenTabs((prev) =>
         prev.map((t) =>
           t.path === path
@@ -522,32 +672,15 @@ export const App: React.FC = () => {
         )
       );
 
-      // 纯源码模式跳过预览推送，切回分屏/预览时自动补刷
-      if (settingsRef.current.viewMode === 'source') return;
-
-      const oldTimer = previewTimersRef.current.get(path);
-      if (oldTimer) window.clearTimeout(oldTimer);
-      const timer = window.setTimeout(() => {
-        previewTimersRef.current.delete(path);
-        pushPreviewBuffer(path, newContent);
-      }, 220);
-      previewTimersRef.current.set(path, timer);
     },
-    [pushPreviewBuffer]
+    [setOpenTabs]
   );
 
   const setViewMode = useCallback(
     (mode: 'source' | 'split' | 'preview') => {
-      const prev = settingsRef.current.viewMode;
       updateSettings({ viewMode: mode });
-      if (prev === 'source' && mode !== 'source') {
-        const cur = openTabsRef.current.find((t) => t.path === activeTabPathRef.current);
-        if (cur && cur.isDirty) {
-          pushPreviewBuffer(cur.path, cur.content);
-        }
-      }
     },
-    [updateSettings, pushPreviewBuffer]
+    [updateSettings]
   );
 
   // ═══════ 文件 CRUD 动作 ═══════
@@ -555,7 +688,8 @@ export const App: React.FC = () => {
   const handleCreateFile = async (payload: { folder: string; fileName: string; title: string; templateId: string }) => {
     try {
       const res = await api.createFile(payload);
-      setVault(res.vault);
+      if (!updateVaultSnapshot(res.vault)) return;
+      setContentRevision((v) => v + 1);
       notify('success', `已创建页面：${res.path}`);
       await openFile(res.path);
       if (settingsRef.current.viewMode === 'preview') {
@@ -570,7 +704,7 @@ export const App: React.FC = () => {
   const handleCreateFolder = async (fullRelPath: string) => {
     try {
       const res = await api.createFolder(fullRelPath);
-      setVault(res.vault);
+      if (!updateVaultSnapshot(res.vault)) return;
       notify('success', `已创建文件夹：${res.path}`);
     } catch (e) {
       notify('error', '创建文件夹失败', (e as Error).message);
@@ -609,7 +743,8 @@ export const App: React.FC = () => {
 
     try {
       const res = await api.renameOrMove(fromPath, toPath);
-      setVault(res.vault);
+      if (!updateVaultSnapshot(res.vault)) return;
+      setContentRevision((v) => v + 1);
       syncMovedPaths(res.fromPath, res.toPath);
       notify('success', `已重命名为 ${finalName}`);
     } catch (e) {
@@ -624,7 +759,8 @@ export const App: React.FC = () => {
 
     try {
       const res = await api.renameOrMove(fromPath, toPath);
-      setVault(res.vault);
+      if (!updateVaultSnapshot(res.vault)) return;
+      setContentRevision((v) => v + 1);
       syncMovedPaths(res.fromPath, res.toPath);
       notify('success', `已移动至 ${targetFolder || 'Vault 根目录'}`);
     } catch (e) {
@@ -633,6 +769,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteNode = (node: VaultTreeNode) => {
+    const vaultId = vaultRef.current.vaultId;
     setConfirmDialog({
       title: node.isDirectory ? `删除文件夹「${node.name}」？` : `删除页面「${node.name}」？`,
       message: node.isDirectory
@@ -641,9 +778,11 @@ export const App: React.FC = () => {
       danger: true,
       primaryLabel: '确认删除',
       onPrimary: async () => {
+        if (vaultId !== vaultRef.current.vaultId || vaultSwitchRef.current) return;
         try {
           const res = await api.deletePath(node.relativePath);
-          setVault(res.vault);
+          if (!updateVaultSnapshot(res.vault)) return;
+          setContentRevision((v) => v + 1);
           const prefix = `${node.relativePath}/`;
           setOpenTabs((prev) => {
             const next = prev.filter((t) => t.path !== node.relativePath && !t.path.startsWith(prefix));
@@ -662,32 +801,26 @@ export const App: React.FC = () => {
 
   const handleTogglePin = async (path: string) => {
     try {
-      const openTab = openTabsRef.current.find((t) => t.path === path);
-      const res = await api.togglePin(path, openTab?.isDirty ? openTab.content : undefined);
-      setVault(res.vault);
-      setOpenTabs((prev) =>
-        prev.map((t) =>
-          t.path === path
-            ? {
-                ...t,
-                meta: res.meta,
-                content: t.isDirty ? t.content : res.html,
-                savedContent: res.html,
-              }
-            : t
-        )
-      );
-      setEditorExternalVersion((v) => v + 1);
-      notify('success', res.meta.pinned ? `已置顶 ${res.meta.title}` : `已取消置顶 ${res.meta.title}`);
+      await enqueueDocumentOperation(path, async () => {
+        const vaultId = vaultRef.current.vaultId;
+        const tab = openTabsRef.current.find((item) => item.path === path);
+        const res = await api.togglePin(path, tab?.version);
+        if (vaultId !== vaultRef.current.vaultId) return;
+        applySavedDocument(path, tab?.content ?? '', res, true);
+        setContentRevision((v) => v + 1);
+        notify('success', res.meta.pinned ? `已置顶 ${res.meta.title}` : `已取消置顶 ${res.meta.title}`);
+      });
     } catch (e) {
       notify('error', '置顶操作失败', (e as Error).message);
+      void refreshVault(true);
     }
   };
 
   const handleDuplicateFile = async (path: string) => {
     try {
       const res = await api.duplicateFile(path);
-      setVault(res.vault);
+      if (!updateVaultSnapshot(res.vault)) return;
+      setContentRevision((v) => v + 1);
       notify('success', `已创建副本：${res.path}`);
       await openFile(res.path);
     } catch (e) {
@@ -697,50 +830,95 @@ export const App: React.FC = () => {
 
   const handleSaveMeta = async (path: string, meta: HtmlDocumentMeta) => {
     try {
-      const openTab = openTabsRef.current.find((t) => t.path === path);
-      const res = await api.updateMeta({
-        path,
-        meta,
-        currentHtml: openTab?.content,
+      return await enqueueDocumentOperation(path, async () => {
+        const vaultId = vaultRef.current.vaultId;
+        const tab = openTabsRef.current.find((item) => item.path === path);
+        if (!tab) return false;
+        const res = await api.updateMeta({ path, meta, expectedVersion: tab.version });
+        if (vaultId !== vaultRef.current.vaultId) return false;
+        applySavedDocument(path, tab.content, res, true);
+        setContentRevision((v) => v + 1);
+        notify('success', '页面属性与标签已保存');
+        return true;
       });
-      setVault(res.vault);
-      setOpenTabs((prev) =>
-        prev.map((t) =>
-          t.path === path
-            ? {
-                ...t,
-                title: res.meta.title || t.title,
-                meta: res.meta,
-                content: res.html,
-                savedContent: res.html,
-                isDirty: false,
-                previewRevision: Date.now(),
-              }
-            : t
-        )
-      );
-      setEditorExternalVersion((v) => v + 1);
-      notify('success', '页面属性与标签已保存');
     } catch (e) {
       notify('error', '保存属性失败', (e as Error).message);
+      void refreshVault(true);
+      return false;
     }
   };
 
-  const handleScrapeSubmit = async (payload: { url: string; folder: string; title?: string; tags: string[] }) => {
+  const handleScrapeSubmit = async (
+    payload: { url: string; folder: string; title?: string; tags: string[] },
+    signal?: AbortSignal,
+  ) => {
     try {
-      const res = await api.scrapeUrl(payload);
-      setVault(res.vault);
+      const res = await api.scrapeUrl(payload, signal);
+      if (!updateVaultSnapshot(res.vault)) return;
+      setContentRevision((v) => v + 1);
+      const capture = res.capture;
+      const detail = [`内联 ${res.inlinedStylesheets} 个样式表、${res.inlinedImages} 张图片`];
+      if (capture && (capture.missingImages || capture.missingStylesheets || capture.remainingRemoteReferences))
+        detail.push(`缺失 ${capture.missingStylesheets} 个样式表、${capture.missingImages} 张图片，${capture.remainingRemoteReferences} 个引用仍指向网络`);
+      if (res.warning) detail.push(res.warning);
       notify(
-        res.warning ? 'warning' : 'success',
+        detail.length > 1 ? 'warning' : 'success',
         `已抓取：${res.title}`,
-        res.warning || `内联 ${res.inlinedStylesheets} 个样式表、${res.inlinedImages} 张图片`
+        detail.join(' · ')
       );
       await openFile(res.path);
     } catch (e) {
-      notify('error', '抓取网页失败', (e as Error).message);
+      if (!signal?.aborted) notify('error', '抓取网页失败', (e as Error).message);
       throw e;
     }
   };
+
+  const saveConflictCopy = async () => {
+    if (!saveConflict || resolvingSaveConflict || saveConflict.vaultId !== vaultRef.current.vaultId) return;
+    const tab = openTabsRef.current.find((item) => item.path === saveConflict.path);
+    if (!tab) return;
+    setResolvingSaveConflict(true);
+    try {
+      const res = await api.saveCopy(tab.path, tab.content);
+      if (saveConflict.vaultId !== vaultRef.current.vaultId) return;
+      if (res.vault) updateVaultSnapshot(res.vault);
+      setContentRevision((v) => v + 1);
+      setSaveConflict(null);
+      notify('success', '已另存草稿', res.path);
+      await openFile(res.path);
+    } catch (e) {
+      notify('error', '另存草稿失败', (e as Error).message);
+    } finally {
+      setResolvingSaveConflict(false);
+    }
+  };
+
+  const overwriteConflictedDocument = async () => {
+    if (!saveConflict?.disk || resolvingSaveConflict || saveConflict.vaultId !== vaultRef.current.vaultId) return;
+    setResolvingSaveConflict(true);
+    try {
+      if (await saveTab(saveConflict.path, saveConflict.disk.version)) setSaveConflict(null);
+    } finally {
+      setResolvingSaveConflict(false);
+    }
+  };
+
+  const openSavedVersion = useCallback(async (path: string) => {
+    const vaultId = vaultRef.current.vaultId;
+    if (openTabsRef.current.some((tab) => tab.path === path && tab.isDirty)) {
+      setConfirmDialog({
+        title: '在浏览器打开已保存版本？',
+        message: '这个页面还有未保存的修改。浏览器将打开磁盘上的已保存版本。',
+        primaryLabel: '打开已保存版本',
+        onPrimary: async () => {
+          if (vaultId === vaultRef.current.vaultId) await api.openExternal(path);
+        },
+      });
+      return;
+    }
+    try { await api.openExternal(path); }
+    catch (e) { notify('error', '无法打开浏览器', (e as Error).message); }
+  }, [notify]);
 
   // ═══════ Git Pull / Push（含代理 TLS 回退确认弹窗） ═══════
 
@@ -764,11 +942,13 @@ export const App: React.FC = () => {
   );
 
   const handleGitPull = useCallback(async () => {
+    const vaultId = vaultRef.current.vaultId;
     setIsSyncing(true);
     try {
       const res = await api.gitPull();
+      if (vaultId !== vaultRef.current.vaultId) return;
+      if (!updateVaultSnapshot(res.vault)) return;
       setGit(res.overview);
-      setVault(res.vault);
       if (res.success) {
         notify('success', res.message);
         await refreshVault(true);
@@ -780,16 +960,18 @@ export const App: React.FC = () => {
         }
       }
     } catch (e) {
-      notify('error', 'Pull 失败', (e as Error).message);
+      if (vaultId === vaultRef.current.vaultId) notify('error', 'Pull 失败', (e as Error).message);
     } finally {
       setIsSyncing(false);
     }
-  }, [notify, refreshVault, promptAllowTlsHost]);
+  }, [notify, refreshVault, promptAllowTlsHost, updateVaultSnapshot]);
 
   const handleGitPush = useCallback(async () => {
+    const vaultId = vaultRef.current.vaultId;
     setIsSyncing(true);
     try {
       const res = await api.gitPush();
+      if (vaultId !== vaultRef.current.vaultId) return;
       setGit(res.overview);
       if (res.success) {
         notify('success', res.message);
@@ -798,7 +980,7 @@ export const App: React.FC = () => {
         notify('error', 'Push 失败', res.message);
       }
     } catch (e) {
-      notify('error', 'Push 失败', (e as Error).message);
+      if (vaultId === vaultRef.current.vaultId) notify('error', 'Push 失败', (e as Error).message);
     } finally {
       setIsSyncing(false);
     }
@@ -845,7 +1027,7 @@ export const App: React.FC = () => {
           setSidebarTab('search');
           break;
         case 'ctrl+shift+b':
-          if (activeTabPathRef.current) void api.openExternal(activeTabPathRef.current);
+          if (activeTabPathRef.current) void openSavedVersion(activeTabPathRef.current);
           break;
         case 'ctrl+shift+c':
           if (vaultRef.current.isOpen) setGitModal({ open: true, tab: 'changes' });
@@ -865,21 +1047,23 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [saveTab, pickVault, requestCloseTab, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, notify]
+    [saveTab, pickVault, requestCloseTab, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, notify, openSavedVersion]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (vaultSwitchRef.current) return;
       const target = e.target as HTMLElement | null;
       const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const treeFocused = target?.closest('[data-vault-tree]');
 
-      if (e.key === 'F2' && !inInput && selectedNodePath) {
+      if (e.key === 'F2' && treeFocused && !inInput && selectedNodePath) {
         e.preventDefault();
         setRenamingPath(selectedNodePath);
         return;
       }
 
-      if (e.key === 'Delete' && !inInput && selectedNodePath && !target?.closest('.monaco-editor') && !target?.closest('.xterm')) {
+      if (e.key === 'Delete' && treeFocused && !inInput && selectedNodePath) {
         const findNode = (nodes: VaultTreeNode[]): VaultTreeNode | null => {
           for (const n of nodes) {
             if (n.relativePath === selectedNodePath) return n;
@@ -903,6 +1087,12 @@ export const App: React.FC = () => {
       if (e.shiftKey) parts.push('shift');
       parts.push(e.key.toLowerCase());
       const combo = parts.join('+');
+      if (combo !== 'ctrl+`' && target?.closest('[data-terminal-panel]')) return;
+      if (combo === 'ctrl+s' && target?.closest('[data-metadata-editor]')) {
+        e.preventDefault();
+        target.closest('[data-metadata-editor]')?.querySelector<HTMLButtonElement>('[data-save-properties]')?.click();
+        return;
+      }
 
       const handled = [
         'f5',
@@ -971,7 +1161,7 @@ export const App: React.FC = () => {
     if (!container) return;
     const rect = container.getBoundingClientRect();
     const onMove = (ev: MouseEvent) => {
-      const ratio = Math.max(0.2, Math.min(0.8, (ev.clientX - rect.left) / rect.width));
+      const ratio = Math.max(260 / rect.width, Math.min(1 - 300 / rect.width, (ev.clientX - rect.left) / rect.width));
       setSplitRatio(ratio);
     };
     const onUp = () => {
@@ -1010,6 +1200,7 @@ export const App: React.FC = () => {
     }
     if (activeTab) {
       list.push(
+        { id: 'act:editor-wrap', label: '编辑器：切换自动换行', category: 'action', run: () => updateSettings({ editorWordWrap: !settingsRef.current.editorWordWrap }) },
         { id: 'act:save', label: `保存当前页面 (${activeTab.title})`, shortcut: 'Ctrl+S', category: 'action', run: () => void saveTab() },
         { id: 'act:meta', label: '编辑当前页面标题、标签与属性', category: 'action', run: () => setMetaDrawerOpen((v) => !v) },
         { id: 'act:browser', label: '在系统默认浏览器中打开当前页面', shortcut: 'Ctrl+Shift+B', category: 'action', run: () => void api.openExternal(activeTab.path) }
@@ -1050,8 +1241,12 @@ export const App: React.FC = () => {
     );
   }
 
-  const showEditor = settings.viewMode === 'source' || settings.viewMode === 'split';
-  const showPreview = settings.viewMode === 'preview' || settings.viewMode === 'split';
+  const overlayProperties = mainWidth < 940;
+  const centralWidth = mainWidth - (metaDrawerOpen && !overlayProperties ? 320 : 0);
+  const compactSplit = settings.viewMode === 'split' && centralWidth < 620;
+  const showEditor = settings.viewMode === 'source' || (settings.viewMode === 'split' && (!compactSplit || narrowSplitView === 'source'));
+  const showPreview = settings.viewMode === 'preview' || (settings.viewMode === 'split' && (!compactSplit || narrowSplitView === 'preview'));
+  const editorWidth = Math.max(260, Math.min(centralWidth - 305, centralWidth * splitRatio));
 
   return (
     <div
@@ -1088,6 +1283,9 @@ export const App: React.FC = () => {
         {!settings.sidebarCollapsed && (
           <>
             <Sidebar
+              contentRevision={contentRevision}
+              searchTextRequest={searchTextRequest}
+              onImport={pickImport}
               vault={vault}
               width={settings.sidebarWidth}
               activeTab={sidebarTab}
@@ -1113,7 +1311,7 @@ export const App: React.FC = () => {
               onOpenMetadata={(p) => {
                 void openFile(p).then(() => setMetaDrawerOpen(true));
               }}
-              onOpenExternal={(p) => void api.openExternal(p)}
+              onOpenExternal={(p) => void openSavedVersion(p)}
               onRevealInExplorer={(p) => void api.revealInExplorer(p)}
               onSelectTag={setSelectedTag}
               onSetSearchScope={setSearchScope}
@@ -1129,7 +1327,7 @@ export const App: React.FC = () => {
         )}
 
         {/* 中间：标签栏 + 编辑器/预览分屏 + 属性侧栏 + 底部真实终端 */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div ref={mainRef} className="relative flex min-w-0 flex-1 flex-col overflow-hidden" aria-busy={switchingVault}>
           {/* 标签栏 + 文档视图控制 */}
           {openTabs.length > 0 && (
             <div
@@ -1150,6 +1348,15 @@ export const App: React.FC = () => {
                   return (
                     <div
                       key={tab.path}
+                      role="tab"
+                      aria-selected={active}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+                        e.preventDefault();
+                        setActiveTabPath(tab.path);
+                        setSelectedNodePath(tab.path);
+                      }}
                       onClick={() => {
                         setActiveTabPath(tab.path);
                         setSelectedNodePath(tab.path);
@@ -1245,32 +1452,30 @@ export const App: React.FC = () => {
                     })}
                   </div>
 
-                  {showEditor && (
+                  {compactSplit && (
                     <button
                       type="button"
-                      onClick={() => updateSettings({ editorWordWrap: !settings.editorWordWrap })}
-                      title={settings.editorWordWrap ? '关闭自动换行' : '开启自动换行'}
-                      className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-                      style={{
-                        color: settings.editorWordWrap ? 'var(--wf-accent)' : 'var(--wf-text-muted)',
-                      }}
+                      onClick={() => setNarrowSplitView((current) => current === 'source' ? 'preview' : 'source')}
+                      className="h-7 rounded-md px-2 hover:bg-[var(--wf-hover)]"
+                      style={{ color: 'var(--wf-text-dim)' }}
                     >
-                      <WrapText className="h-3.5 w-3.5" />
+                      {narrowSplitView === 'source' ? '查看预览' : '返回源码'}
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={() => void saveTab(activeTab.path)}
-                    title="保存 (Ctrl+S)"
-                    className="flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition-all hover:opacity-90"
+                    title={activeTab.diskChanged ? '磁盘文件已变化，查看保存选项 (Ctrl+S)' : '保存 (Ctrl+S)'}
+                    disabled={!activeTab.isDirty && !activeTab.diskChanged}
+                    className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors hover:opacity-90 disabled:opacity-70"
                     style={{
                       backgroundColor: activeTab.isDirty ? 'var(--wf-accent)' : 'transparent',
                       color: activeTab.isDirty ? 'var(--wf-accent-fg)' : 'var(--wf-text-dim)',
                     }}
                   >
                     <Save className="h-3.5 w-3.5" />
-                    <span>{activeTab.isDirty ? '保存' : ''}</span>
+                    <span>保存</span>
                   </button>
 
                   <button
@@ -1289,10 +1494,10 @@ export const App: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => void api.openExternal(activeTab.path)}
-                    title="在系统默认浏览器中打开 (Ctrl+Shift+B)"
+                    style={{ display: showPreview ? 'none' : undefined, color: 'var(--wf-text-dim)' }}
+                    onClick={() => void openSavedVersion(activeTab.path)}
+                    title="在系统浏览器中打开已保存版本 (Ctrl+Shift+B)"
                     className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-                    style={{ color: 'var(--wf-text-dim)' }}
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </button>
@@ -1302,12 +1507,13 @@ export const App: React.FC = () => {
           )}
 
           {/* 编辑/预览主容器 + 右侧属性抽屉 */}
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
             {!activeTab ? (
               <WelcomeView
                 vault={vault}
                 recentVaults={settings.recentVaults}
                 onPickVault={pickVault}
+                onImport={pickImport}
                 onOpenVault={openVaultByPath}
                 onNewFile={() => setNewFileModal({ open: true, folder: '' })}
                 onScrapeUrl={() => setScrapeModal({ open: true, folder: '' })}
@@ -1317,12 +1523,12 @@ export const App: React.FC = () => {
             ) : (
               <div ref={workspaceRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 {/* Monaco 源码区 */}
-                {showEditor && (
                   <div
                     className="min-h-0 overflow-hidden"
-                    style={{ width: showPreview ? `${splitRatio * 100}%` : '100%' }}
+                    style={{ display: showEditor ? undefined : 'none', width: showPreview ? editorWidth : '100%' }}
                   >
                     <MonacoCodeEditor
+                      key={vault.vaultId ?? vault.vaultPath}
                       tabPath={activeTab.path}
                       content={activeTab.content}
                       externalVersion={editorExternalVersion}
@@ -1330,14 +1536,14 @@ export const App: React.FC = () => {
                       theme={activeTheme}
                       fontSize={settings.editorFontSize}
                       wordWrap={settings.editorWordWrap}
-                      minimap={settings.editorMinimap}
+                      minimap={settings.editorMinimap && (!showPreview || editorWidth >= 360)}
                       visible={showEditor}
+                      readOnly={switchingVault}
                       onChange={handleEditorChange}
                       onSaveShortcut={() => void saveTab()}
                       onCursorChange={(line, column) => setCursorPos({ line, column })}
                     />
                   </div>
-                )}
 
                 {/* 分屏拖拽手柄 */}
                 {showEditor && showPreview && (
@@ -1353,22 +1559,15 @@ export const App: React.FC = () => {
                   <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
                     <PreviewPane
                       filePath={activeTab.path}
+                      fragment={activeTab.previewFragment}
                       revision={activeTab.previewRevision}
                       viewport={settings.previewViewport}
                       isDraggingSplitter={isDraggingSplit}
                       onViewportChange={(vp) => updateSettings({ previewViewport: vp })}
-                      onReload={() => {
-                        if (activeTab.isDirty) {
-                          pushPreviewBuffer(activeTab.path, activeTab.content);
-                        } else {
-                          setOpenTabs((prev) =>
-                            prev.map((t) => (t.path === activeTab.path ? { ...t, previewRevision: Date.now() } : t))
-                          );
-                        }
-                      }}
-                      onOpenExternal={() => void api.openExternal(activeTab.path)}
-                      onOpenVaultFile={(p) => void openFile(p)}
-                      onOpenVaultExternal={(p) => void api.openExternal(p)}
+                      onReload={() => syncPreview(activeTab.path)}
+                      onOpenExternal={() => void openSavedVersion(activeTab.path)}
+                      onOpenVaultFile={(path, fragment) => void openFile(path, fragment)}
+                      onOpenVaultExternal={(p) => void openSavedVersion(p)}
                       onForwardedShortcut={executeShortcut}
                     />
                   </div>
@@ -1378,6 +1577,8 @@ export const App: React.FC = () => {
 
             {/* 右侧页面属性与标签编辑面板 */}
             <MetadataDrawer
+              key={vault.vaultId ?? vault.vaultPath}
+              overlay={overlayProperties}
               visible={metaDrawerOpen}
               tab={activeTab}
               allTags={vault.tags}
@@ -1397,6 +1598,11 @@ export const App: React.FC = () => {
             onResizeHeight={(h) => updateSettings({ terminalHeight: h })}
             onClose={() => setTerminalOpen(false)}
           />
+          {switchingVault && (
+            <div role="status" className="absolute inset-0 z-40 grid place-items-center bg-black/30">
+              <span className="rounded-lg px-4 py-2 text-sm" style={{ background: 'var(--wf-sidebar)' }}>正在打开收藏库…</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1508,6 +1714,12 @@ export const App: React.FC = () => {
         files={vault.files}
         actions={paletteActions}
         onOpenFile={(p) => void openFile(p)}
+        onSearchContent={(query) => {
+          updateSettings({ sidebarCollapsed: false });
+          setSearchScope(null);
+          setSidebarTab('search');
+          setSearchTextRequest({ query });
+        }}
         onSelectTheme={(themeId) => updateSettings({ themeId })}
         onClose={() => setPaletteOpen(false)}
       />
@@ -1538,6 +1750,7 @@ export const App: React.FC = () => {
       />
 
       <GitModal
+        key={vault.vaultId ?? vault.vaultPath}
         open={gitModal.open}
         initialTab={gitModal.tab}
         vault={vault}
@@ -1545,15 +1758,62 @@ export const App: React.FC = () => {
         isSyncing={isSyncing}
         onClose={() => setGitModal((g) => ({ ...g, open: false }))}
         onGitUpdated={(ov, updatedVault) => {
+          if (vault.vaultId !== vaultRef.current.vaultId) return;
           setGit(ov);
-          if (updatedVault) setVault(updatedVault);
+          if (updatedVault) updateVaultSnapshot(updatedVault);
+        }}
+        onOpenConflict={(path) => {
+          setGitModal((current) => ({ ...current, open: false }));
+          void openFile(path);
+          setViewMode('source');
         }}
         onPull={handleGitPull}
         onPush={handleGitPush}
-        onNotify={notify}
+        onNotify={(kind, title, detail) => {
+          if (vault.vaultId === vaultRef.current.vaultId) notify(kind, title, detail);
+        }}
       />
 
       <ConfirmModal state={confirmDialog} onClose={() => setConfirmDialog(null)} />
+      {saveConflict && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-5">
+          <section role="dialog" aria-modal="true" aria-labelledby="save-conflict-title"
+            className="flex max-h-[85vh] w-full max-w-[900px] flex-col gap-4 overflow-auto rounded-xl border p-5"
+            style={{ background: 'var(--wf-sidebar)', borderColor: 'var(--wf-border)' }}>
+            <h2 id="save-conflict-title" className="text-base font-semibold">
+              {saveConflict.disk ? '磁盘上的版本已更新' : '原文件已被删除或移动'}
+            </h2>
+            <p className="text-[13px]" style={{ color: 'var(--wf-text-dim)' }}>{saveConflict.title}</p>
+            <div className={`grid gap-3 ${saveConflict.disk ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {saveConflict.disk && (
+                <div className="min-w-0">
+                  <h3 className="mb-1 text-[12px] font-semibold">磁盘上的版本</h3>
+                  <pre tabIndex={0} className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-xs">
+                    {saveConflict.disk.html}
+                  </pre>
+                </div>
+              )}
+              <div className="min-w-0">
+                <h3 className="mb-1 text-[12px] font-semibold">当前草稿</h3>
+                <pre tabIndex={0} className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-xs">
+                  {openTabs.find((tab) => tab.path === saveConflict.path)?.content}
+                </pre>
+              </div>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 text-[13px]">
+              <button type="button" disabled={resolvingSaveConflict} className="rounded px-3 py-1.5 hover:bg-[var(--wf-hover)]"
+                onClick={() => setSaveConflict(null)}>继续编辑</button>
+              {saveConflict.disk && (
+                <button type="button" disabled={resolvingSaveConflict} className="rounded border px-3 py-1.5"
+                  onClick={() => void overwriteConflictedDocument()}>覆盖磁盘版本</button>
+              )}
+              <button type="button" disabled={resolvingSaveConflict} className="rounded px-3 py-1.5 font-medium"
+                style={{ background: 'var(--wf-accent)', color: 'var(--wf-accent-fg)' }}
+                onClick={() => void saveConflictCopy()}>另存草稿</button>
+            </div>
+          </section>
+        </div>
+      )}
       <ToastStack toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
     </div>
   );

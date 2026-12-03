@@ -20,6 +20,7 @@ public sealed class AppStateManager : IDisposable
 
     private readonly bool _persistSettings;
     private VaultService? _vault;
+    private string? _vaultId;
     private GitSyncService? _git;
     private string? _sourceRepoWarning;
     private long _previewRevision;
@@ -30,8 +31,10 @@ public sealed class AppStateManager : IDisposable
     public VaultService? Vault { get { lock (_vaultLock) return _vault; } }
     public GitSyncService? Git { get { lock (_vaultLock) return _git; } }
     public string? SourceRepoWarning { get { lock (_vaultLock) return _sourceRepoWarning; } }
+    public string? ActiveVaultId { get { lock (_vaultLock) return _vaultId; } }
 
     public Func<Task<string?>>? PickVaultFolderHandler { get; set; }
+    public Func<Task<string[]?>>? PickHtmlFilesHandler { get; set; }
     public Action<string, bool>? ThemeUpdatedHandler { get; set; }
     public Action? ActivateWindowHandler { get; set; }
 
@@ -61,83 +64,131 @@ public sealed class AppStateManager : IDisposable
         if (string.IsNullOrWhiteSpace(path))
             throw new InvalidOperationException("Vault 路径不能为空");
 
-        var fullPath = Path.GetFullPath(path);
-        Directory.CreateDirectory(fullPath);
-
+        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        VaultService? previousVault;
+        GitSyncService? previousGit;
+        var nextVault = new VaultService(fullPath);
+        var nextId = Guid.NewGuid().ToString("N");
+        GitSyncService? nextGit = null;
+        VaultSnapshot snapshot;
         lock (_vaultLock)
         {
-            _liveBuffers.Clear();
-            _vault?.Dispose();
-            _git?.Dispose();
-
-            _vault = new VaultService(fullPath);
-            _vault.Initialize();
-            _sourceRepoWarning = _vault.DetectSourceRepoWarning();
-
-            _git = new GitSyncService(fullPath)
+            if (_vault != null && string.Equals(_vault.VaultPath, nextVault.VaultPath, StringComparison.OrdinalIgnoreCase))
             {
-                SourceRepoGuardMessage = _sourceRepoWarning
-            };
-
-            // 兼容从旧版 VaultConfig 迁移 RemoteUrl
-            var cfg = _vault.Config;
-            if (!_git.IsConfigured && !string.IsNullOrWhiteSpace(cfg.GitHubRemoteUrl))
-            {
-                var token = _git.LoadToken();
-                if (!string.IsNullOrWhiteSpace(token))
-                {
-                    _ = _git.InitializeAsync(cfg.GitHubRemoteUrl, token, cfg.GitHubBranch ?? "main");
-                }
+                nextVault.Dispose();
+                return BuildVaultSnapshot();
             }
 
-            if (_git.IsConfigured && cfg.AutoCommit && string.IsNullOrEmpty(_sourceRepoWarning))
-                _git.StartAutoCommit(cfg.AutoCommitDelaySeconds);
-
-            _git.AutoCommitCompleted += result =>
+            string? warning;
+            try
             {
-                BroadcastEvent("git:auto-committed", new { result.Success, result.Message });
-            };
-
-            _vault.StartWatching(changedRelPath =>
+                nextVault.Initialize();
+                warning = nextVault.DetectSourceRepoWarning();
+                nextGit = new GitSyncService(fullPath) { SourceRepoGuardMessage = warning };
+                snapshot = BuildSnapshot(nextVault, nextId, warning);
+                nextVault.StartWatching(changedRelPath =>
+                    BroadcastEvent("vault:changed", new { vaultId = nextId, reason = "fs-watch", path = changedRelPath }));
+            }
+            catch
             {
-                BroadcastEvent("vault:changed", new { reason = "fs-watch", path = changedRelPath });
-            });
+                nextVault.Dispose();
+                nextGit?.Dispose();
+                throw;
+            }
+
+            (previousVault, previousGit) = (_vault, _git);
+            _liveBuffers.Clear();
+            (_vault, _vaultId, _git, _sourceRepoWarning) = (nextVault, nextId, nextGit, warning);
 
             if (_persistSettings)
                 AppSettingsStore.RecordRecentVault(Settings, fullPath);
         }
 
-        // 启动时若配置了 AutoPull，后台异步拉取并广播结果
-        if (_git != null && _git.IsConfigured && _vault!.Config.AutoPullOnStartup)
+        previousVault?.Dispose();
+        previousGit?.Dispose();
+        nextGit.AutoCommitCompleted += result =>
+            BroadcastEvent("git:auto-committed", new { vaultId = nextId, result.Success, result.Message });
+        _ = StartVaultGitAsync(nextVault, nextGit, nextId);
+        return snapshot;
+    }
+
+    private async Task StartVaultGitAsync(VaultService vault, GitSyncService git, string vaultId)
+    {
+        try
         {
-            _ = Task.Run(async () =>
+            var cfg = vault.Config;
+            if (!git.IsConfigured && !string.IsNullOrWhiteSpace(cfg.GitHubRemoteUrl))
             {
-                var res = await _git.PullAsync();
+                var token = git.LoadToken();
+                if (!string.IsNullOrWhiteSpace(token))
+                    await git.InitializeAsync(cfg.GitHubRemoteUrl, token, cfg.GitHubBranch ?? "main");
+            }
+            if (!git.IsConfigured) return;
+            lock (_vaultLock)
+            {
+                if (!ReferenceEquals(_vault, vault)) return;
+                if (cfg.AutoCommit && string.IsNullOrEmpty(git.SourceRepoGuardMessage))
+                    git.StartAutoCommit(cfg.AutoCommitDelaySeconds);
+            }
+            if (cfg.AutoPullOnStartup)
+            {
+                var res = await git.PullAsync();
+                var hasConflicts = git.HasConflicts();
                 BroadcastEvent("git:auto-pulled", new
                 {
+                    vaultId,
                     res.Success,
                     res.Message,
                     res.InsecureTlsSuggestion,
-                    hasConflicts = _git.HasConflicts(),
+                    hasConflicts,
                 });
-                if (res.Success)
-                    BroadcastEvent("vault:changed", new { reason = "git-pull" });
-            });
+                if (res.Success || hasConflicts)
+                    BroadcastEvent("vault:changed", new { vaultId, reason = "git-pull" });
+            }
         }
+        catch (Exception ex)
+        {
+            BroadcastEvent("git:auto-pulled", new { vaultId, success = false, message = ex.Message });
+        }
+    }
 
-        return BuildVaultSnapshot();
+    public (VaultService? Vault, string? VaultId) GetActiveVault()
+    {
+        lock (_vaultLock) return (_vault, _vaultId);
+    }
+
+    public (VaultService? Vault, string? VaultId, GitSyncService? Git) GetActiveWorkspace()
+    {
+        lock (_vaultLock) return (_vault, _vaultId, _git);
+    }
+
+    public bool TryUseActiveVault(VaultService vault, Action operation)
+    {
+        lock (_vaultLock)
+        {
+            if (!ReferenceEquals(_vault, vault)) return false;
+            operation();
+            return true;
+        }
     }
 
     public VaultSnapshot BuildVaultSnapshot(string? searchFilter = null, string? selectedTag = null)
     {
         VaultService? vault;
-        string? warning;
+        string? warning, vaultId;
         lock (_vaultLock)
         {
             vault = _vault;
             warning = _sourceRepoWarning;
+            vaultId = _vaultId;
         }
 
+        return BuildSnapshot(vault, vaultId, warning, searchFilter, selectedTag);
+    }
+
+    private static VaultSnapshot BuildSnapshot(
+        VaultService? vault, string? vaultId, string? warning, string? searchFilter = null, string? selectedTag = null)
+    {
         if (vault == null)
         {
             return new VaultSnapshot { IsOpen = false };
@@ -152,6 +203,7 @@ public sealed class AppStateManager : IDisposable
         return new VaultSnapshot
         {
             IsOpen = true,
+            VaultId = vaultId,
             VaultPath = vault.VaultPath,
             VaultName = vault.Config.VaultName,
             FileCount = files.Count,
@@ -282,6 +334,7 @@ public sealed class AppStateManager : IDisposable
 
 public record VaultSnapshot
 {
+    public string? VaultId { get; init; }
     public bool IsOpen { get; init; }
     public string VaultPath { get; init; } = "";
     public string VaultName { get; init; } = "";

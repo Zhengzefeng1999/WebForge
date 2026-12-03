@@ -89,6 +89,13 @@
             border: 1px solid rgba(247, 118, 142, 0.25);
         }
 
+        .status.warning {
+            display: block;
+            color: #f0c674;
+            background: rgba(240, 198, 116, 0.10);
+            border: 1px solid rgba(240, 198, 116, 0.25);
+        }
+
         .status.saving {
             display: block;
             background: var(--accent-soft);
@@ -199,6 +206,20 @@
         }
         .btn:hover { background: var(--accent-hover); }
         .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn.secondary {
+            margin-top: 6px;
+            background: var(--surface);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+        .btn.secondary:hover { background: var(--accent-soft); }
+        .tag-chip button {
+            background: transparent;
+            color: inherit;
+            border: 0;
+            font: inherit;
+            cursor: pointer;
+        }
 
         .footer {
             margin-top: 12px;
@@ -230,17 +251,17 @@
             </svg>
             <h1>WebForge</h1>
         </div>
-        <span id="vault-badge" class="vault-badge" style="display:none"></span>
+        <span id="vault-badge" class="vault-badge" hidden></span>
     </div>
 
-    <div id="status" class="status"></div>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
 
     <label for="title">页面标题</label>
     <input type="text" id="title" placeholder="页面标题…" />
 
     <label for="folder">保存到文件夹</label>
-    <select id="folder">
-        <option value="">Vault 根目录</option>
+    <select id="folder" disabled>
+        <option value="">收藏库根目录</option>
     </select>
 
     <label for="tags-input">标签（按 Enter 或逗号添加）</label>
@@ -251,14 +272,17 @@
     <textarea id="description" placeholder="可选备注…" rows="2"></textarea>
 
     <div class="toggle-row">
-        <label for="inline-css">内联 CSS 与图片（推荐离线保存）</label>
+        <label for="inline-css">尽量打包 CSS 与图片供离线使用</label>
         <label class="toggle-switch">
             <input type="checkbox" id="inline-css" checked />
             <span class="toggle-slider"></span>
         </label>
     </div>
 
-    <button id="save-btn" class="btn">保存到 WebForge</button>
+    <button id="save-btn" class="btn" type="button" disabled>保存到 WebForge</button>
+    <button id="open-btn" class="btn" type="button" hidden>在 WebForge 中打开</button>
+    <button id="cancel-btn" class="btn secondary" type="button" hidden>取消保存</button>
+    <button id="reconnect-btn" class="btn secondary" type="button" hidden>刷新保存位置</button>
 
     <div class="footer">
         <div class="mode">

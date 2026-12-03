@@ -1,11 +1,9 @@
-// ═══════════════════════════════════════
-// WebForge Collector v0.2 — Popup Script
-// ═══════════════════════════════════════
-
-const API_BASE_PORTS = Array.from({ length: 11 }, (_, i) => 18522 + i);
-let apiPort = null;
-let apiToken = null;
+const API_PORTS = Array.from({ length: 11 }, (_, i) => 18522 + i);
+let connection = null;
 let currentTab = null;
+let captureController = null;
+let savedPage = null;
+let tags = [];
 
 const statusEl = document.getElementById('status');
 const titleInput = document.getElementById('title');
@@ -13,212 +11,284 @@ const folderSelect = document.getElementById('folder');
 const tagsInput = document.getElementById('tags-input');
 const tagsContainer = document.getElementById('tags-container');
 const descriptionInput = document.getElementById('description');
-const inlineCssToggle = document.getElementById('inline-css');
+const inlineResources = document.getElementById('inline-css');
 const saveBtn = document.getElementById('save-btn');
+const reconnectBtn = document.getElementById('reconnect-btn');
+const cancelBtn = document.getElementById('cancel-btn');
+const openBtn = document.getElementById('open-btn');
 const modeIndicator = document.getElementById('mode-indicator');
 const modeText = document.getElementById('mode-text');
 const vaultBadge = document.getElementById('vault-badge');
 
-let tags = [];
-
 document.addEventListener('DOMContentLoaded', async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    currentTab = tab;
-    titleInput.value = tab?.title || '';
-
-    await discoverApiPort();
-
     tagsInput.addEventListener('keydown', onTagInputKeydown);
     saveBtn.addEventListener('click', onSave);
+    reconnectBtn.addEventListener('click', discover);
+    cancelBtn.addEventListener('click', () => captureController?.abort());
+    openBtn.addEventListener('click', onOpenSaved);
+
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        currentTab = tab;
+        titleInput.value = tab?.title || '';
+        await discover();
+    } catch (error) {
+        setStatus('error', '无法读取当前标签页：' + error.message);
+    }
 });
 
-async function discoverApiPort() {
+async function discover() {
+    connection = null;
+    savedPage = null;
+    saveBtn.disabled = true;
+    saveBtn.hidden = false;
+    openBtn.hidden = true;
+    reconnectBtn.hidden = true;
+    vaultBadge.hidden = true;
+    folderSelect.disabled = true;
+    folderSelect.replaceChildren(new Option('收藏库根目录', ''));
     setStatus('saving', '正在连接 WebForge 桌面应用…');
 
-    for (const port of API_BASE_PORTS) {
+    for (const port of API_PORTS) {
+        let desktop;
         try {
-            const res = await fetch(`http://localhost:${port}/api/ping`, {
-                method: 'GET',
+            const response = await fetch('http://localhost:' + port + '/api/ping', {
                 cache: 'no-store',
                 signal: AbortSignal.timeout(1500),
             });
-            if (res.ok) {
-                const data = await res.json();
-                if (!data.token) continue;
-                apiPort = port;
-                apiToken = data.token;
-                setStatus('connected', `已连接 WebForge (端口 ${port})`);
-                updateModeIndicator(true);
-                if (data.vaultName) {
-                    vaultBadge.textContent = data.vaultName;
-                    vaultBadge.style.display = 'inline-block';
-                }
-                await loadVaultFolders();
-                return;
-            }
+            if (!response.ok) continue;
+            desktop = await response.json();
+            if (!desktop.token) continue;
         } catch {
-            // try next port
+            continue;
         }
+
+        setConnected(true);
+        if (!desktop.vaultOpen) {
+            setStatus('warning', '桌面应用已连接。请先打开收藏库，再刷新保存位置。');
+            reconnectBtn.hidden = false;
+            return;
+        }
+        if (!desktop.vaultId) {
+            setStatus('warning', '请更新 WebForge 桌面应用，以便确认收藏库和保存位置。');
+            reconnectBtn.hidden = false;
+            return;
+        }
+
+        const candidate = { port, token: desktop.token, vaultId: desktop.vaultId };
+        vaultBadge.textContent = desktop.vaultName;
+        vaultBadge.hidden = false;
+        if (!await loadVaultFolders(candidate)) {
+            setStatus('warning', '无法确认保存位置，请刷新后重试。');
+            reconnectBtn.hidden = false;
+            return;
+        }
+        connection = candidate;
+        folderSelect.disabled = false;
+        if (!/^(https?:|file:)/i.test(currentTab?.url || '')) {
+            setStatus('warning', '这个标签页无法收藏。请切换到普通网页后再试。');
+            return;
+        }
+        setStatus('connected', '请选择保存位置，或直接收藏到根目录。');
+        saveBtn.disabled = false;
+        return;
     }
 
-    setStatus('error', '未检测到 WebForge 桌面应用，请先启动 WebForge 并打开 Vault。');
-    updateModeIndicator(false);
-    saveBtn.disabled = true;
+    setStatus('error', '未检测到 WebForge。请启动桌面应用并打开收藏库。');
+    setConnected(false);
+    reconnectBtn.hidden = false;
 }
 
-async function loadVaultFolders() {
-    if (!apiPort || !apiToken) return;
+async function loadVaultFolders(candidate) {
     try {
-        const res = await fetch(`http://localhost:${apiPort}/api/folders`, {
-            method: 'GET',
-            headers: { 'X-WebForge-Token': apiToken },
-            cache: 'no-store',
+        const response = await send(candidate, '/api/folders?vaultId=' + encodeURIComponent(candidate.vaultId), {
+            signal: AbortSignal.timeout(3000),
         });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data.success && Array.isArray(data.folders)) {
-            folderSelect.innerHTML = '<option value="">Vault 根目录</option>' +
-                data.folders.map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join('');
-        }
+        if (!response.ok) return false;
+        const data = await response.json();
+        if (!data.success || data.vaultId !== candidate.vaultId || !Array.isArray(data.folders)) return false;
+        for (const folder of data.folders) folderSelect.add(new Option(folder, folder));
+        return true;
     } catch {
-        // older server fallback
+        return false;
     }
+}
+
+function send(candidate, path, { body, signal } = {}) {
+    const headers = { 'X-WebForge-Token': candidate.token };
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch('http://localhost:' + candidate.port + path, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        cache: 'no-store',
+        body: body ? JSON.stringify(body) : undefined,
+        signal,
+    });
 }
 
 function setStatus(type, message) {
-    statusEl.className = `status ${type}`;
+    statusEl.className = 'status ' + type;
     statusEl.textContent = message;
 }
 
-function updateModeIndicator(connected) {
+function setConnected(connected) {
     modeIndicator.className = connected ? 'mode-indicator' : 'mode-indicator offline';
-    modeText.textContent = connected ? '已连接' : '未连接';
+    modeText.textContent = connected ? '桌面端已连接' : '未连接';
 }
 
-function onTagInputKeydown(e) {
-    if (e.key === 'Enter' || e.key === ',') {
-        e.preventDefault();
-        const value = tagsInput.value.trim().replace(/,/g, '');
+function onTagInputKeydown(event) {
+    if (event.isComposing) return;
+    if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+        event.preventDefault();
+        const value = tagsInput.value.trim();
         if (value && !tags.includes(value)) {
             tags.push(value);
             renderTags();
         }
         tagsInput.value = '';
     }
-    if (e.key === 'Backspace' && tagsInput.value === '' && tags.length > 0) {
+    if (event.key === 'Backspace' && tagsInput.value === '' && tags.length > 0) {
         tags.pop();
         renderTags();
     }
 }
 
 function renderTags() {
-    tagsContainer.innerHTML = tags.map(tag =>
-        `<span class="tag-chip" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)} <span data-remove="${escapeHtml(tag)}">×</span></span>`
-    ).join('');
-
-    tagsContainer.querySelectorAll('[data-remove]').forEach(el => {
-        el.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const t = el.dataset.remove;
-            tags = tags.filter(x => x !== t);
+    tagsContainer.replaceChildren();
+    for (const tag of tags) {
+        const chip = document.createElement('span');
+        chip.className = 'tag-chip';
+        chip.textContent = '#' + tag + ' ';
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', '移除标签 ' + tag);
+        remove.textContent = '×';
+        remove.addEventListener('click', () => {
+            tags = tags.filter(item => item !== tag);
             renderTags();
         });
-    });
+        chip.append(remove);
+        tagsContainer.append(chip);
+    }
 }
 
 async function onSave() {
-    if (!apiPort || !apiToken || !currentTab) {
-        setStatus('error', '未连接到 WebForge');
-        return;
-    }
+    if (!connection || !currentTab || captureController) return;
 
-    setStatus('saving', '正在提取当前页面内容…');
+    const candidate = connection;
+    const controller = new AbortController();
+    captureController = controller;
     saveBtn.disabled = true;
+    folderSelect.disabled = true;
+    cancelBtn.hidden = false;
+    setStatus('saving', '正在提取当前页面内容…');
+    let refreshRequired = false;
 
     try {
-        const shouldInline = inlineCssToggle.checked;
-        const [extractResult] = await chrome.scripting.executeScript({
+        const shouldInline = inlineResources.checked;
+        const [extracted] = await chrome.scripting.executeScript({
             target: { tabId: currentTab.id },
             func: extractPageHtml,
             args: [shouldInline],
         });
+        controller.signal.throwIfAborted();
 
-        const html = extractResult?.result || '';
-        const title = titleInput.value.trim() || currentTab.title || '未命名';
-        const description = descriptionInput.value.trim();
-        const folder = folderSelect.value || '';
-
-        setStatus('saving', '正在发送并内联资源…');
-
-        const response = await fetch(`http://localhost:${apiPort}/api/save-page`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-WebForge-Token': apiToken,
-            },
-            body: JSON.stringify({
-                title,
-                html,
-                tags,
+        const pendingTag = tagsInput.value.trim();
+        const savedTags = pendingTag && !tags.includes(pendingTag) ? [...tags, pendingTag] : tags;
+        setStatus('saving', shouldInline ? '正在保存并打包资源…' : '正在保存网页…');
+        const response = await send(candidate, '/api/save-page', {
+            body: {
+                title: titleInput.value.trim() || currentTab.title || '未命名',
+                html: extracted?.result || '',
+                tags: savedTags,
                 sourceUrl: currentTab.url,
-                description,
-                folder,
-            }),
+                description: descriptionInput.value.trim(),
+                folder: folderSelect.value,
+                vaultId: candidate.vaultId,
+                inlineResources: shouldInline,
+            },
+            signal: controller.signal,
         });
-
         const result = await response.json();
-        if (result.success) {
-            setStatus('connected', `已保存到 ${result.path}`);
-            setTimeout(() => window.close(), 1800);
+        if (response.ok && result.success) {
+            savedPage = { path: result.path, vaultId: result.vaultId };
+            openBtn.hidden = false;
+            saveBtn.hidden = true;
+            const report = result.capture;
+            const details = [result.warning];
+            const missing = (report?.missingStylesheets || 0) + (report?.missingImages || 0);
+            if (missing) details.push(missing + ' 项资源未能打包。');
+            if (report?.remainingRemoteReferences) details.push(report.remainingRemoteReferences + ' 项资源仍依赖网络。');
+            const detail = details.filter(Boolean).join(' ');
+            setStatus(detail ? 'warning' : 'connected', '已保存到 ' + result.path + (detail ? '。' + detail : ''));
         } else {
-            setStatus('error', `保存失败：${result.error || '未知错误'}`);
+            refreshRequired = [400, 401, 409].includes(response.status);
+            reconnectBtn.hidden = !refreshRequired;
+            setStatus('error', '保存失败：' + (result.error || '未知错误'));
         }
-    } catch (err) {
-        setStatus('error', `出错：${err.message}`);
+    } catch (error) {
+        if (controller.signal.aborted) {
+            setStatus('warning', '已取消等待。若页面刚完成保存，可在收藏库中查看。');
+        } else {
+            setStatus('error', '保存失败：' + error.message);
+            reconnectBtn.hidden = false;
+        }
     } finally {
-        saveBtn.disabled = false;
+        captureController = null;
+        cancelBtn.hidden = true;
+        saveBtn.disabled = refreshRequired || !!savedPage;
+        folderSelect.disabled = refreshRequired || !!savedPage;
     }
 }
 
-async function extractPageHtml(shouldInline) {
-    const clone = document.documentElement.cloneNode(true);
-    clone.querySelectorAll('script').forEach(s => s.remove());
-    clone.querySelectorAll('noscript').forEach(n => n.remove());
-
-    if (shouldInline) {
-        clone.querySelectorAll('link[rel="stylesheet"]').forEach(link => {
-            const href = link.getAttribute('href');
-            if (href) {
-                try { link.setAttribute('data-webforge-inline', href); } catch (_) { }
-            }
+async function onOpenSaved() {
+    if (!connection || !savedPage) return;
+    openBtn.disabled = true;
+    try {
+        const response = await send(connection, '/api/open-file', {
+            body: savedPage,
+            signal: AbortSignal.timeout(4000),
         });
+        const result = await response.json();
+        if (!response.ok || !result.received) throw new Error(result.error || '桌面应用没有打开此页面');
+        window.close();
+    } catch (error) {
+        setStatus('error', error.message);
+    } finally {
+        openBtn.disabled = false;
+    }
+}
 
-        const imgs = Array.from(clone.querySelectorAll('img[src]'));
-        await Promise.all(imgs.map(async img => {
-            const src = img.getAttribute('src');
+function extractPageHtml(shouldInline) {
+    const clone = document.documentElement.cloneNode(true);
+    if (shouldInline) {
+        let embeddedBytes = 0;
+        clone.querySelectorAll('img').forEach((image, index) => {
+            const original = document.images[index];
+            const src = original?.currentSrc || original?.src;
             if (!src || src.startsWith('data:')) return;
+            image.setAttribute('data-webforge-capture-src', src);
+            if (!original.naturalWidth || !original.naturalHeight || embeddedBytes > 10_000_000 ||
+                original.naturalWidth * original.naturalHeight > 4_000_000) return;
             try {
                 const canvas = document.createElement('canvas');
-                canvas.width = img.naturalWidth || img.width;
-                canvas.height = img.naturalHeight || img.height;
-                if (canvas.width === 0 || canvas.height === 0) return;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0);
-                img.setAttribute('src', canvas.toDataURL('image/png'));
-                img.setAttribute('data-webforge-original-src', src);
-            } catch (_) { }
-        }));
+                canvas.width = original.naturalWidth;
+                canvas.height = original.naturalHeight;
+                canvas.getContext('2d').drawImage(original, 0, 0);
+                const data = canvas.toDataURL('image/png');
+                if (data.length > 4_000_000) return;
+                embeddedBytes += data.length;
+                image.setAttribute('src', data);
+                image.removeAttribute('data-webforge-capture-src');
+                image.removeAttribute('data-src');
+                image.removeAttribute('srcset');
+                if (image.parentElement?.tagName === 'PICTURE')
+                    image.parentElement.querySelectorAll('source').forEach(source => source.removeAttribute('srcset'));
+            } catch {
+                // The desktop will fetch images that the page cannot export from canvas.
+            }
+        });
     }
-
-    const comment = document.createComment(
-        ` Saved by WebForge from ${window.location.href} on ${new Date().toISOString()} `
-    );
-    clone.insertBefore(comment, clone.firstChild);
+    clone.querySelectorAll('script, noscript').forEach(node => node.remove());
     return '<!DOCTYPE html>\n' + clone.outerHTML;
-}
-
-function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
 }

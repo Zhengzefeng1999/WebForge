@@ -20,6 +20,10 @@ namespace WebForge.Core.Services;
 public class GitSyncService : IDisposable
 {
     private const string LocalStateDir = ".webforge/";
+    private const FileStatus StagedChanges = FileStatus.NewInIndex | FileStatus.ModifiedInIndex |
+        FileStatus.DeletedFromIndex | FileStatus.RenamedInIndex | FileStatus.TypeChangeInIndex;
+    private const FileStatus UnstagedChanges = FileStatus.NewInWorkdir | FileStatus.ModifiedInWorkdir |
+        FileStatus.DeletedFromWorkdir | FileStatus.RenamedInWorkdir | FileStatus.TypeChangeInWorkdir;
 
     private readonly string _repoPath;
     private readonly string _tokenPath;
@@ -235,10 +239,13 @@ public class GitSyncService : IDisposable
         try
         {
             if (!_pendingCommit) return;
-            _pendingCommit = false;
             if (!Repository.IsValid(_repoPath)) return;
 
-            var result = CommitUnlocked("自动提交: 文件更新");
+            using var repo = new Repository(_repoPath);
+            if (repo.Info.CurrentOperation != CurrentOperation.None || repo.Index.Conflicts.Any()) return;
+
+            _pendingCommit = false;
+            var result = CommitUnlocked(repo, "自动提交: 文件更新");
             AutoCommitCompleted?.Invoke(result);
         }
         catch { }
@@ -258,6 +265,7 @@ public class GitSyncService : IDisposable
             var branch = "(未初始化)";
             var statusList = new List<GitStatusEntry>();
             var hasConflicts = false;
+            var mergeInProgress = false;
             int ahead = 0, behind = 0;
 
             if (isRepo)
@@ -268,6 +276,7 @@ public class GitSyncService : IDisposable
                     branch = repo.Head?.FriendlyName ?? Branch;
                     statusList = GetStatusUnlocked(repo);
                     hasConflicts = repo.Index.Conflicts.Any();
+                    mergeInProgress = repo.Info.CurrentOperation == CurrentOperation.Merge;
 
                     var tracking = repo.Refs[$"refs/remotes/origin/{Branch}"];
                     if (tracking?.TargetIdentifier != null && repo.Head?.Tip != null)
@@ -296,6 +305,7 @@ public class GitSyncService : IDisposable
                 AuthorEmail = AuthorEmail,
                 InsecureTlsHosts = [.. InsecureTlsHosts],
                 HasConflicts = hasConflicts,
+                MergeInProgress = mergeInProgress,
                 ConflictedFiles = hasConflicts ? GetConflictedFilesUnlocked() : [],
                 Changes = statusList,
                 AheadBy = ahead,
@@ -367,6 +377,7 @@ public class GitSyncService : IDisposable
                 FilePath = item.FilePath.Replace('\\', '/'),
                 Status = item.State.ToString(),
                 StatusCode = code,
+                IsStaged = (item.State & StagedChanges) != 0,
             });
             seen.Add(item.FilePath.Replace('\\', '/'));
         }
@@ -407,7 +418,12 @@ public class GitSyncService : IDisposable
             {
                 using var repo = new Repository(_repoPath);
                 var norm = relativePath.Replace('\\', '/');
-                using var patch = repo.Diff.Compare<Patch>([norm], includeUntracked: true);
+                var head = repo.Head.Tip;
+                var isStagedMergeChange = head != null && repo.Info.CurrentOperation == CurrentOperation.Merge &&
+                    (repo.RetrieveStatus(norm) & StagedChanges) != 0;
+                using var patch = isStagedMergeChange
+                    ? repo.Diff.Compare<Patch>(head!.Tree, DiffTargets.Index, [norm], new ExplicitPathsOptions())
+                    : repo.Diff.Compare<Patch>([norm], includeUntracked: true);
                 var text = patch.Content ?? "";
                 return text.Length > 120_000 ? text[..120_000] + "\n... (Diff 过大已截断)" : text;
             }
@@ -439,19 +455,13 @@ public class GitSyncService : IDisposable
 
     private List<string> GetConflictedFilesUnlocked()
     {
-        var files = new List<string>();
         try
         {
-            if (!Repository.IsValid(_repoPath)) return files;
+            if (!Repository.IsValid(_repoPath)) return [];
             using var repo = new Repository(_repoPath);
-            foreach (var conflict in repo.Index.Conflicts)
-            {
-                var path = conflict.Ancestor?.Path ?? conflict.Ours?.Path ?? conflict.Theirs?.Path;
-                if (!string.IsNullOrEmpty(path)) files.Add(path.Replace('\\', '/'));
-            }
+            return GetConflictPaths(repo).ToList();
         }
-        catch { }
-        return files;
+        catch { return []; }
     }
 
     public List<GitLogEntry> GetLog(int count = 50)
@@ -558,30 +568,44 @@ public class GitSyncService : IDisposable
 
     public SyncResult Commit(string message)
     {
-        lock (_repoLock) return CommitUnlocked(message);
+        lock (_repoLock)
+        {
+            try
+            {
+                if (!Repository.IsValid(_repoPath))
+                    return new SyncResult { Success = false, Message = "尚未初始化 Git 仓库，请先配置 Git" };
+
+                using var repo = new Repository(_repoPath);
+                return CommitUnlocked(repo, message);
+            }
+            catch (Exception ex)
+            {
+                return new SyncResult { Success = false, Message = $"提交失败: {ex.Message}" };
+            }
+        }
     }
 
-    private SyncResult CommitUnlocked(string message)
+    private SyncResult CommitUnlocked(Repository repo, string message)
     {
         try
         {
-            if (!Repository.IsValid(_repoPath))
-                return new SyncResult { Success = false, Message = "尚未初始化 Git 仓库，请先配置 Git" };
+            if (repo.Index.Conflicts.Any())
+                return new SyncResult { Success = false, Message = "仍有未解决的冲突，请逐个处理并标记为已解决" };
+
+            if (repo.Info.CurrentOperation == CurrentOperation.Merge)
+                return CommitResolvedMerge(repo, message);
+
+            if (repo.Info.CurrentOperation != CurrentOperation.None)
+                return new SyncResult { Success = false, Message = "请先完成当前 Git 操作" };
 
             EnsureGitignore();
-            using var repo = new Repository(_repoPath);
-
             Commands.Stage(repo, "*");
             UnstageLocalState(repo);
 
             var status = repo.RetrieveStatus();
             var hasStagedChanges = status.Any(s =>
                 !s.FilePath.Replace('\\', '/').StartsWith(LocalStateDir, StringComparison.OrdinalIgnoreCase) &&
-                (s.State.HasFlag(FileStatus.NewInIndex)
-                 || s.State.HasFlag(FileStatus.ModifiedInIndex)
-                 || s.State.HasFlag(FileStatus.DeletedFromIndex)
-                 || s.State.HasFlag(FileStatus.RenamedInIndex)
-                 || s.State.HasFlag(FileStatus.TypeChangeInIndex)));
+                (s.State & StagedChanges) != 0);
 
             if (!hasStagedChanges)
                 return new SyncResult { Success = true, Message = "没有需要提交的变更" };
@@ -596,6 +620,93 @@ public class GitSyncService : IDisposable
         }
     }
 
+    public SyncResult ResolveMergeConflict(string path)
+    {
+        lock (_repoLock)
+        {
+            try
+            {
+                using var repo = new Repository(_repoPath);
+                if (repo.Info.CurrentOperation != CurrentOperation.Merge)
+                    return new SyncResult { Success = false, Message = "当前没有正在进行的合并" };
+
+                var conflictPath = GetConflictPaths(repo).FirstOrDefault(candidate =>
+                    string.Equals(candidate, path, StringComparison.Ordinal));
+                if (conflictPath == null)
+                    return new SyncResult { Success = false, Message = "该文件已不在冲突列表中，请刷新工作台" };
+
+                var fullPath = Path.Combine(_repoPath, conflictPath);
+                if (Directory.Exists(fullPath))
+                    return new SyncResult { Success = false, Message = "文件路径现为目录，请在终端处理该冲突" };
+
+                if (File.Exists(fullPath))
+                {
+                    using var reader = File.OpenText(fullPath);
+                    if (ContainsConflictMarkers(reader))
+                        return new SyncResult { Success = false, Message = "文件仍含冲突标记。请完成编辑并保存，然后重新标记" };
+
+                    repo.Index.Add(conflictPath);
+                }
+                else
+                {
+                    repo.Index.Remove(conflictPath);
+                }
+
+                repo.Index.Write();
+                return new SyncResult { Success = true, Message = $"已标记为已解决：{conflictPath}" };
+            }
+            catch (Exception ex)
+            {
+                return new SyncResult { Success = false, Message = $"标记冲突失败: {ex.Message}" };
+            }
+        }
+    }
+
+    private SyncResult CommitResolvedMerge(Repository repo, string message)
+    {
+        foreach (var change in repo.RetrieveStatus().Where(s => (s.State & StagedChanges) != 0))
+        {
+            var entry = repo.Index[change.FilePath];
+            var blob = entry == null ? null : repo.Lookup<Blob>(entry.Id);
+            if (blob == null || blob.IsBinary) continue;
+
+            using var reader = new StreamReader(blob.GetContentStream());
+            if (ContainsConflictMarkers(reader))
+                return new SyncResult { Success = false, Message = $"暂存版本仍含冲突标记：{change.FilePath}" };
+        }
+
+        UnstageLocalState(repo);
+        var author = BuildSignature();
+        repo.Commit(message, author, author);
+        return new SyncResult { Success = true, Message = "合并提交成功" };
+    }
+
+    private static bool ContainsConflictMarkers(TextReader reader)
+    {
+        while (reader.ReadLine() is { } line)
+        {
+            if (IsConflictMarker(line)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsConflictMarker(string line)
+    {
+        if (line.Length < 7 || line[0] is not ('<' or '>' or '|')) return false;
+
+        var end = 1;
+        while (end < line.Length && line[end] == line[0]) end++;
+        return end >= 7 && (end == line.Length || line[end] == ' ');
+    }
+
+    private static IEnumerable<string> GetConflictPaths(Repository repo)
+    {
+        return repo.Index.Conflicts
+            .SelectMany(conflict => new[] { conflict.Ancestor?.Path, conflict.Ours?.Path, conflict.Theirs?.Path })
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal);
+    }
+
     public SyncResult AbortMerge()
     {
         lock (_repoLock)
@@ -603,16 +714,67 @@ public class GitSyncService : IDisposable
             try
             {
                 using var repo = new Repository(_repoPath);
-                if (repo.Head.Tip != null)
-                    repo.Reset(ResetMode.Hard, repo.Head.Tip);
-                repo.RemoveUntrackedFiles();
-                return new SyncResult { Success = true, Message = "已放弃合并，恢复到合并前状态" };
+                var head = repo.Head.Tip;
+                if (repo.Info.CurrentOperation != CurrentOperation.Merge || head == null)
+                    return new SyncResult { Success = false, Message = "当前没有正在进行的合并" };
+
+                if (File.Exists(Path.Combine(repo.Info.Path, "MERGE_AUTOSTASH")))
+                    return new SyncResult { Success = false, Message = "此次合并包含 Git 自动暂存，请在终端运行 git merge --abort" };
+
+                var mergePaths = GetConflictPaths(repo).ToHashSet(StringComparer.Ordinal);
+                var incomingPaths = new HashSet<string>(mergePaths, StringComparer.Ordinal);
+                foreach (var mergeHeadId in File.ReadLines(Path.Combine(repo.Info.Path, "MERGE_HEAD")))
+                {
+                    var mergeHead = repo.Lookup<Commit>(mergeHeadId.Trim())
+                        ?? throw new InvalidOperationException("无法定位本次合并的来源提交");
+                    var mergeBase = repo.ObjectDatabase.FindMergeBase(head, mergeHead);
+                    using var incoming = repo.Diff.Compare<TreeChanges>(mergeBase?.Tree, mergeHead.Tree);
+                    incomingPaths.UnionWith(incoming.Select(change => change.Path));
+                }
+
+                foreach (var change in repo.RetrieveStatus().Where(s => (s.State & StagedChanges) != 0))
+                {
+                    if (!incomingPaths.Contains(change.FilePath) || (change.State & UnstagedChanges) != 0)
+                        return new SyncResult
+                        {
+                            Success = false,
+                            Message = $"无法安全放弃合并，文件还有独立修改：{change.FilePath}。请先保留该文件的修改，或在终端检查 git status",
+                        };
+
+                    mergePaths.Add(change.FilePath);
+                }
+
+                var obstructedPath = mergePaths.FirstOrDefault(path => HasCheckoutObstruction(path));
+                if (obstructedPath != null)
+                    return new SyncResult { Success = false, Message = $"无法安全还原 {obstructedPath}，该路径存在目录、链接或文件冲突" };
+
+                // 只还原此次合并涉及的文件，随后清除合并状态。保留无关的工作区修改和未跟踪文件。
+                repo.CheckoutPaths(head.Sha, mergePaths, new CheckoutOptions { CheckoutModifiers = CheckoutModifiers.Force });
+                repo.Reset(ResetMode.Mixed, head);
+                return new SyncResult { Success = true, Message = "已放弃合并，其他本地文件和修改已保留" };
             }
             catch (Exception ex)
             {
                 return new SyncResult { Success = false, Message = $"放弃合并失败: {ex.Message}" };
             }
         }
+    }
+
+    private bool HasCheckoutObstruction(string path)
+    {
+        if (Directory.Exists(Path.Combine(_repoPath, path))) return true;
+
+        var parent = Path.GetDirectoryName(path);
+        while (!string.IsNullOrEmpty(parent))
+        {
+            var fullPath = Path.Combine(_repoPath, parent);
+            if (File.Exists(fullPath) ||
+                (Directory.Exists(fullPath) && File.GetAttributes(fullPath).HasFlag(FileAttributes.ReparsePoint)))
+                return true;
+            parent = Path.GetDirectoryName(parent);
+        }
+
+        return false;
     }
 
     public Task<SyncResult> PushAsync()
@@ -631,6 +793,9 @@ public class GitSyncService : IDisposable
         try
         {
             using var repo = new Repository(_repoPath);
+            if (repo.Info.CurrentOperation != CurrentOperation.None || repo.Index.Conflicts.Any())
+                return new SyncResult { Success = false, Message = "请先完成当前 Git 操作再 Push" };
+
             var remote = repo.Network.Remotes["origin"];
             if (remote == null)
                 return new SyncResult { Success = false, Message = "未找到远程仓库 origin" };
@@ -705,6 +870,12 @@ public class GitSyncService : IDisposable
         try
         {
             using var repo = new Repository(_repoPath);
+            if (repo.Info.CurrentOperation != CurrentOperation.None || repo.Index.Conflicts.Any())
+                return new SyncResult { Success = false, Message = "请先完成当前 Git 操作再 Pull" };
+
+            if (repo.RetrieveStatus().Any(change => (change.State & StagedChanges) != 0))
+                return new SyncResult { Success = false, Message = "工作区已有暂存修改，请先提交或取消暂存，然后再 Pull" };
+
             var remote = repo.Network.Remotes["origin"];
             if (remote == null)
                 return new SyncResult { Success = false, Message = "未找到远程仓库 origin" };
@@ -926,6 +1097,7 @@ public record GitOverview
     public string AuthorEmail { get; init; } = "webforge@local";
     public List<string> InsecureTlsHosts { get; init; } = [];
     public bool HasConflicts { get; init; }
+    public bool MergeInProgress { get; init; }
     public List<string> ConflictedFiles { get; init; } = [];
     public List<GitStatusEntry> Changes { get; init; } = [];
     public int AheadBy { get; init; }

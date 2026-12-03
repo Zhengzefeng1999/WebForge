@@ -30,14 +30,14 @@ function ensureMonacoThemesRegistered() {
       inherit: true,
       rules: isLight
         ? [
-            { token: 'comment', foreground: '8c8276', fontStyle: 'italic' },
+            { token: 'comment', foreground: theme.vars.textMuted.slice(1), fontStyle: 'italic' },
             { token: 'tag', foreground: '8a5338' },
             { token: 'attribute.name', foreground: '517056' },
             { token: 'attribute.value', foreground: '4a688a' },
             { token: 'string', foreground: '4a688a' },
           ]
         : [
-            { token: 'comment', foreground: '636e96', fontStyle: 'italic' },
+            { token: 'comment', foreground: theme.vars.textMuted.slice(1), fontStyle: 'italic' },
             { token: 'tag', foreground: 'f7768e' },
             { token: 'attribute.name', foreground: 'bb9af7' },
             { token: 'attribute.value', foreground: '9ece6a' },
@@ -72,6 +72,7 @@ interface MonacoCodeEditorProps {
   wordWrap: boolean;
   minimap: boolean;
   visible: boolean;
+  readOnly?: boolean;
   onChange: (path: string, newContent: string) => void;
   onSaveShortcut: () => void;
   onCursorChange: (line: number, column: number) => void;
@@ -87,6 +88,7 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   wordWrap,
   minimap,
   visible,
+  readOnly = false,
   onChange,
   onSaveShortcut,
   onCursorChange,
@@ -127,6 +129,7 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
       autoClosingBrackets: 'always',
       autoClosingQuotes: 'always',
       linkedEditing: true,
+      readOnly,
       folding: true,
       renderWhitespace: 'selection',
       scrollBeyondLastLine: false,
@@ -231,10 +234,11 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   useEffect(() => {
     editorRef.current?.updateOptions({
       fontSize,
+      readOnly,
       wordWrap: wordWrap ? 'on' : 'off',
       minimap: { enabled: minimap, scale: 1, showSlider: 'mouseover' },
     });
-  }, [fontSize, wordWrap, minimap]);
+  }, [fontSize, readOnly, wordWrap, minimap]);
 
   useEffect(() => {
     if (visible) {

@@ -20,6 +20,12 @@ public partial class ScraperService : IDisposable
     [GeneratedRegex(@"url\(\s*(['""]?)(?!data:|https?:|//|#)([^)'""]+)\1\s*\)", RegexOptions.IgnoreCase)]
     private static partial Regex CssUrlRegex();
 
+    [GeneratedRegex(@"url\(\s*['""]?(?<url>[^)'""]+)|@import\s+['""](?<url>[^'""]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex CssResourceRegex();
+
+    [GeneratedRegex(@"(?<prefix>@import\s+)(?<quote>['""])(?<url>[^'""]+)\k<quote>", RegexOptions.IgnoreCase)]
+    private static partial Regex CssImportRegex();
+
     [GeneratedRegex(@"charset\s*=\s*['""]?([a-zA-Z0-9\-_]+)", RegexOptions.IgnoreCase)]
     private static partial Regex CharsetRegex();
 
@@ -47,7 +53,7 @@ public partial class ScraperService : IDisposable
     /// <summary>
     /// 抓取指定 URL 的网页，并行内联 CSS 和图片为完整 HTML。
     /// </summary>
-    public async Task<ScrapeResult> ScrapeAsync(string url, CancellationToken ct = default)
+    public async Task<ScrapeResult> ScrapeAsync(string url, CancellationToken ct = default, bool inlineResources = true)
     {
         try
         {
@@ -67,33 +73,23 @@ public partial class ScraperService : IDisposable
             var doc = new HtmlDocument();
             doc.LoadHtml(html);
 
-            var stylesInlined = await InlineStylesheetsAsync(doc, baseUri, ct);
-            var imagesInlined = await InlineImagesAsync(doc, baseUri, ct);
-
-            // 添加 base 标签确保未内联的相对路径在本地打开时不崩
-            if (doc.DocumentNode.SelectSingleNode("//base") == null)
-            {
-                var head = doc.DocumentNode.SelectSingleNode("//head");
-                if (head != null)
-                {
-                    var baseNode = doc.CreateElement("base");
-                    baseNode.SetAttributeValue("href", baseUri.ToString());
-                    head.PrependChild(baseNode);
-                }
-            }
+            var capture = await PrepareCaptureAsync(doc, baseUri, inlineResources, ct);
 
             var title = ExtractTitle(doc);
 
             return new ScrapeResult
             {
                 Success = true,
-                Html = doc.DocumentNode.OuterHtml,
+                Html = capture.Html,
                 Title = title,
                 SourceUrl = url,
                 Warning = warning,
-                InlinedStylesheets = stylesInlined,
-                InlinedImages = imagesInlined,
+                Capture = capture.Report,
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -108,61 +104,53 @@ public partial class ScraperService : IDisposable
         }
     }
 
-    /// <summary>
-    /// 处理浏览器扩展提交的 HTML 中的资源内联标记（并行下载）。
-    /// </summary>
-    public async Task<string> InlineMarkedAsync(string html, Uri baseUri, CancellationToken ct = default)
+    public Task<PreparedArchive> PrepareCaptureAsync(string html, Uri? sourceUri, bool inlineResources, CancellationToken ct = default)
     {
         var doc = new HtmlDocument();
         doc.LoadHtml(html);
-
-        var marked = doc.DocumentNode.SelectNodes("//link[@data-webforge-inline]")?.ToList() ?? [];
-        using var sem = new SemaphoreSlim(MaxConcurrency);
-
-        var cssTasks = marked.Select(async link =>
-        {
-            var href = link.GetAttributeValue("data-webforge-inline", "");
-            link.Attributes.Remove("data-webforge-inline");
-            if (string.IsNullOrWhiteSpace(href)) return (link, css: (string?)null, cssUri: (Uri?)null);
-
-            var cssUri = ResolveUri(href, baseUri);
-            if (cssUri == null) return (link, css: (string?)null, cssUri: (Uri?)null);
-
-            await sem.WaitAsync(ct);
-            try
-            {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(12));
-                var css = await FetchTextWithRefererAsync(cssUri, baseUri, cts.Token);
-                return (link, css: (string?)css, cssUri: (Uri?)cssUri);
-            }
-            catch
-            {
-                return (link, css: (string?)null, cssUri: (Uri?)null);
-            }
-            finally
-            {
-                sem.Release();
-            }
-        }).ToList();
-
-        var cssResults = await Task.WhenAll(cssTasks);
-        foreach (var (link, css, cssUri) in cssResults)
-        {
-            if (css == null || cssUri == null) continue;
-            var rewrittenCss = RewriteCssUrls(css, cssUri);
-            var styleNode = doc.CreateElement("style");
-            styleNode.InnerHtml = rewrittenCss;
-            link.ParentNode?.ReplaceChild(styleNode, link);
-        }
-
-        await InlineImagesAsync(doc, baseUri, ct);
-        return doc.DocumentNode.OuterHtml;
+        return PrepareCaptureAsync(doc, sourceUri, inlineResources, ct);
     }
 
-    private async Task<int> InlineStylesheetsAsync(HtmlDocument doc, Uri baseUri, CancellationToken ct)
+    private async Task<PreparedArchive> PrepareCaptureAsync(HtmlDocument doc, Uri? sourceUri, bool inlineResources, CancellationToken ct)
     {
-        var links = doc.DocumentNode.SelectNodes("//link[@rel='stylesheet']")?.ToList() ?? [];
+        var archiveBase = doc.DocumentNode.SelectSingleNode("//base[@href]");
+        var documentBase = ResolveResourceUrl(archiveBase?.GetAttributeValue("href", ""), sourceUri) ?? sourceUri;
+        if (documentBase != null)
+        {
+            if (archiveBase == null && doc.DocumentNode.SelectSingleNode("//head") is { } head)
+            {
+                archiveBase = doc.CreateElement("base");
+                head.PrependChild(archiveBase);
+            }
+            archiveBase?.SetAttributeValue("href", documentBase.AbsoluteUri);
+        }
+
+        var styles = doc.DocumentNode.SelectNodes(
+            "//link[contains(concat(' ', normalize-space(@rel), ' '), ' stylesheet ')]")?.ToList() ?? [];
+        foreach (var link in styles)
+            link.Attributes.Remove("data-webforge-inline");
+        var images = doc.DocumentNode.SelectNodes("//img")?.ToList() ?? [];
+        var stylesInlined = 0;
+        var imagesInlined = 0;
+        var missingImages = 0;
+        if (inlineResources && documentBase != null)
+        {
+            stylesInlined = await InlineStylesheetsAsync(doc, styles, documentBase, ct);
+            var imageCandidates = images.Count(img => ResolveResourceUrl(GetImageSource(img), documentBase) != null);
+            imagesInlined = await InlineImagesAsync(images, documentBase, ct);
+            missingImages = imageCandidates - imagesInlined;
+        }
+
+        foreach (var img in images)
+            img.Attributes.Remove("data-webforge-capture-src");
+        ct.ThrowIfCancellationRequested();
+        var remaining = CountRemoteReferences(doc, documentBase);
+        return new PreparedArchive(doc.DocumentNode.OuterHtml, new ArchiveCaptureReport(
+            stylesInlined, imagesInlined, inlineResources ? styles.Count - stylesInlined : 0, missingImages, remaining));
+    }
+
+    private async Task<int> InlineStylesheetsAsync(HtmlDocument doc, List<HtmlNode> links, Uri baseUri, CancellationToken ct)
+    {
         if (links.Count == 0) return 0;
 
         using var sem = new SemaphoreSlim(MaxConcurrency);
@@ -171,7 +159,7 @@ public partial class ScraperService : IDisposable
             var href = link.GetAttributeValue("href", "");
             if (string.IsNullOrWhiteSpace(href)) return (link, css: (string?)null, cssUri: (Uri?)null);
 
-            var cssUri = ResolveUri(href, baseUri);
+            var cssUri = ResolveResourceUrl(href, baseUri);
             if (cssUri == null) return (link, css: (string?)null, cssUri: (Uri?)null);
 
             await sem.WaitAsync(ct);
@@ -205,9 +193,8 @@ public partial class ScraperService : IDisposable
         return count;
     }
 
-    private async Task<int> InlineImagesAsync(HtmlDocument doc, Uri baseUri, CancellationToken ct)
+    private async Task<int> InlineImagesAsync(List<HtmlNode> images, Uri baseUri, CancellationToken ct)
     {
-        var images = doc.DocumentNode.SelectNodes("//img")?.ToList() ?? [];
         if (images.Count == 0) return 0;
 
         var cache = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
@@ -215,18 +202,9 @@ public partial class ScraperService : IDisposable
 
         var tasks = images.Select(async img =>
         {
-            var src = img.GetAttributeValue("src", "");
+            var src = GetImageSource(img);
             var dataSrc = img.GetAttributeValue("data-src", "");
-            if (!string.IsNullOrWhiteSpace(dataSrc) &&
-                (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase)))
-            {
-                src = dataSrc;
-            }
-
-            if (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                return (img, dataUri: (string?)null, hasDataSrc: false);
-
-            var imgUri = ResolveUri(src, baseUri);
+            var imgUri = ResolveResourceUrl(src, baseUri);
             if (imgUri == null) return (img, dataUri: (string?)null, hasDataSrc: false);
 
             var ext = DetectImageFormat(imgUri, img);
@@ -288,9 +266,71 @@ public partial class ScraperService : IDisposable
             if (dataUri == null) continue;
             img.SetAttributeValue("src", dataUri);
             if (hasDataSrc) img.Attributes.Remove("data-src");
+            img.Attributes.Remove("srcset");
+            if (img.ParentNode?.Name == "picture")
+                foreach (var source in img.ParentNode.Elements("source"))
+                    source.Attributes.Remove("srcset");
             count++;
         }
         return count;
+    }
+
+    private static string GetImageSource(HtmlNode image)
+    {
+        var selected = image.GetAttributeValue("data-webforge-capture-src", "");
+        if (!string.IsNullOrWhiteSpace(selected)) return selected;
+        var src = image.GetAttributeValue("src", "");
+        var lazySource = image.GetAttributeValue("data-src", "");
+        return !string.IsNullOrWhiteSpace(lazySource) &&
+            (string.IsNullOrWhiteSpace(src) || src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            ? lazySource : src;
+    }
+
+    private static int CountRemoteReferences(HtmlDocument doc, Uri? baseUri)
+    {
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string? raw)
+        {
+            var uri = ResolveResourceUrl(raw, baseUri);
+            if (uri != null) urls.Add(uri.AbsoluteUri);
+        }
+
+        foreach (var node in doc.DocumentNode.Descendants())
+        {
+            if (node.Name == "img") Add(GetImageSource(node));
+            if (node.Name is "script" or "iframe" or "source" or "video" or "audio" or "embed" or "track" or "input")
+                Add(node.GetAttributeValue("src", ""));
+            if (node.Name is "use" or "image" || (node.Name == "link" &&
+                node.GetAttributeValue("rel", "").ToLowerInvariant()
+                    .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(rel => rel is "stylesheet" or "icon" or "preload" or "modulepreload")))
+                Add(node.GetAttributeValue("href", ""));
+            if (node.Name == "object") Add(node.GetAttributeValue("data", ""));
+            Add(node.GetAttributeValue("poster", ""));
+
+            var srcset = node.GetAttributeValue("srcset", "");
+            if (!srcset.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var candidate in srcset.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    Add(candidate.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault());
+            }
+
+            var css = node.Name == "style" ? node.InnerHtml : node.GetAttributeValue("style", "");
+            foreach (Match match in CssResourceRegex().Matches(css))
+                Add(match.Groups["url"].Value);
+        }
+        return urls.Count;
+    }
+
+    private static Uri? ResolveResourceUrl(string? raw, Uri? baseUri)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var url = HtmlEntity.DeEntitize(raw.Trim());
+        if (url.StartsWith('#')) return null;
+        var resolved = baseUri == null
+            ? (Uri.TryCreate(url, UriKind.Absolute, out var absolute) ? absolute : null)
+            : (Uri.TryCreate(baseUri, url, out var relative) ? relative : null);
+        return resolved?.Scheme is "http" or "https" ? resolved : null;
     }
 
     private async Task<string> FetchTextWithRefererAsync(Uri targetUri, Uri referer, CancellationToken ct)
@@ -305,12 +345,18 @@ public partial class ScraperService : IDisposable
 
     private static string RewriteCssUrls(string css, Uri cssBaseUri)
     {
-        return CssUrlRegex().Replace(css, m =>
+        var rewritten = CssUrlRegex().Replace(css, m =>
         {
             var quote = m.Groups[1].Value;
             var rawUrl = m.Groups[2].Value.Trim();
-            var resolved = ResolveUri(rawUrl, cssBaseUri);
+            var resolved = ResolveResourceUrl(rawUrl, cssBaseUri);
             return resolved != null ? $"url({quote}{resolved.AbsoluteUri}{quote})" : m.Value;
+        });
+        return CssImportRegex().Replace(rewritten, match =>
+        {
+            var resolved = ResolveResourceUrl(match.Groups["url"].Value, cssBaseUri);
+            var quote = match.Groups["quote"].Value;
+            return resolved != null ? $"{match.Groups["prefix"].Value}{quote}{resolved.AbsoluteUri}{quote}" : match.Value;
         });
     }
 
@@ -366,15 +412,6 @@ public partial class ScraperService : IDisposable
         _ => "image/png",
     };
 
-    private static Uri? ResolveUri(string url, Uri baseUri)
-    {
-        if (Uri.TryCreate(url, UriKind.Absolute, out var absolute))
-            return absolute;
-        if (Uri.TryCreate(baseUri, url, out var relative))
-            return relative;
-        return null;
-    }
-
     private static string ExtractTitle(HtmlDocument doc)
     {
         var titleNode = doc.DocumentNode.SelectSingleNode("//title");
@@ -406,6 +443,15 @@ public record ScrapeResult
     public string SourceUrl { get; init; } = "";
     public string? Error { get; init; }
     public string? Warning { get; init; }
-    public int InlinedStylesheets { get; init; }
-    public int InlinedImages { get; init; }
+    public ArchiveCaptureReport Capture { get; init; } = new(0, 0, 0, 0, 0);
+    public int InlinedStylesheets => Capture.InlinedStylesheets;
+    public int InlinedImages => Capture.InlinedImages;
 }
+
+public sealed record ArchiveCaptureReport(
+    int InlinedStylesheets, int InlinedImages, int MissingStylesheets, int MissingImages, int RemainingRemoteReferences)
+{
+    public bool IsPartial => MissingStylesheets > 0 || MissingImages > 0 || RemainingRemoteReferences > 0;
+}
+
+public sealed record PreparedArchive(string Html, ArchiveCaptureReport Report);

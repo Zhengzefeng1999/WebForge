@@ -37,6 +37,7 @@ interface CommandPaletteProps {
   files: VaultFileInfo[];
   actions: PaletteCommand[];
   onOpenFile: (path: string) => void;
+  onSearchContent?: (query: string) => void;
   onSelectTheme: (themeId: string) => void;
   onClose: () => void;
 }
@@ -46,6 +47,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   files,
   actions,
   onOpenFile,
+  onSearchContent,
   onSelectTheme,
   onClose,
 }) => {
@@ -123,6 +125,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     cmd.run();
   };
 
+  const term = query.trim();
+  const canSearchContent = Boolean(onSearchContent && term && !term.startsWith('>'));
+  const searchContent = () => {
+    onClose();
+    onSearchContent?.(term);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh] backdrop-blur-xs"
@@ -144,6 +153,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === 'Escape') {
                 onClose();
               } else if (e.key === 'ArrowDown') {
@@ -154,10 +164,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 setSelectedIdx((i) => Math.max(i - 1, 0));
               } else if (e.key === 'Enter') {
                 e.preventDefault();
-                execute(items[selectedIdx]);
+                if (items.length > 0) execute(items[selectedIdx]);
+                else if (canSearchContent) searchContent();
               }
             }}
-            placeholder="跳转任意页面，或输入 > 仅筛选命令…"
+            aria-label="快速打开页面或命令"
+            placeholder="输入页面名称或命令，键入 > 仅查找命令…"
             className="w-full bg-transparent text-[13.5px] outline-none placeholder:text-[var(--wf-text-muted)]"
             style={{ color: 'var(--wf-text)' }}
           />
@@ -169,7 +181,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="max-h-[380px] overflow-y-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-10 text-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
-              没有找到匹配的页面或命令
+              <p>没有找到匹配的页面或命令</p>
+              {canSearchContent && (
+                <button
+                  type="button"
+                  onClick={searchContent}
+                  className="mt-2 rounded-md border px-2.5 py-1.5 hover:bg-[var(--wf-hover)]"
+                  style={{ borderColor: 'var(--wf-border-strong)', color: 'var(--wf-accent)' }}
+                >
+                  转到全文搜索
+                </button>
+              )}
             </div>
           ) : (
             items.map((item, idx) => {
@@ -476,7 +498,7 @@ interface ScrapeModalProps {
   open: boolean;
   defaultFolder: string;
   folders: string[];
-  onSubmit: (payload: { url: string; folder: string; title?: string; tags: string[] }) => Promise<void>;
+  onSubmit: (payload: { url: string; folder: string; title?: string; tags: string[] }, signal?: AbortSignal) => Promise<void>;
   onClose: () => void;
 }
 
@@ -493,6 +515,7 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
   const [tagsRaw, setTagsRaw] = useState('');
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -503,29 +526,41 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
       setLoading(false);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
+    return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+    };
   }, [open, defaultFolder]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url.trim()) return;
+    if (!url.trim() || requestRef.current) return;
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
     try {
       const tags = tagsRaw
         .split(/[,，\s]+/)
         .map((s) => s.trim())
         .filter(Boolean);
-      await onSubmit({ url: url.trim(), folder, title: title.trim() || undefined, tags });
-      onClose();
+      await onSubmit({ url: url.trim(), folder, title: title.trim() || undefined, tags }, controller.signal);
+      if (!controller.signal.aborted) onClose();
+    } catch {
+      // App reports the failure and the form retains the entered options.
     } finally {
-      setLoading(false);
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs" onMouseDown={(e) => !loading && e.target === e.currentTarget && onClose()}>
       <form
+        aria-busy={loading}
         onSubmit={(e) => void handleSubmit(e)}
         className="wf-animate-pop w-[480px] max-w-[92vw] overflow-hidden rounded-2xl border shadow-2xl"
         style={{ backgroundColor: 'var(--wf-surface)', borderColor: 'var(--wf-border-strong)' }}
@@ -533,21 +568,23 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
         <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--wf-border)' }}>
           <span className="flex items-center gap-2 font-semibold">
             <Globe className="h-4 w-4" style={{ color: 'var(--wf-accent)' }} />
-            抓取网页并内联保存
+            抓取网页
           </span>
-          <button type="button" disabled={loading} onClick={onClose} className="rounded p-1 hover:bg-[var(--wf-hover)]" style={{ color: 'var(--wf-text-dim)' }}>
+          <button type="button" aria-label="关闭抓取窗口" onClick={onClose} className="rounded p-1 hover:bg-[var(--wf-hover)]" style={{ color: 'var(--wf-text-dim)' }}>
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-3.5 p-4">
           <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>目标网页 URL</label>
+            <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>网页地址</label>
             <input
               ref={inputRef}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://example.com/article（支持微信公众号文章）"
+              type="url"
+              disabled={loading}
+              placeholder="https://example.com/article"
               className="w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-[var(--wf-accent)]"
               style={{ backgroundColor: 'var(--wf-bg)', borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
             />
@@ -555,9 +592,10 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1.5 block text-[11.5px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>保存目录</label>
+              <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>保存目录</label>
               <select
                 value={folder}
+                disabled={loading}
                 onChange={(e) => setFolder(e.target.value)}
                 className="w-full rounded-lg border px-2.5 py-2 text-[12px] outline-none focus:border-[var(--wf-accent)]"
                 style={{ backgroundColor: 'var(--wf-bg)', borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
@@ -569,9 +607,10 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="mb-1.5 block text-[11.5px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>自定义标题（可选）</label>
+              <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>自定义标题（可选）</label>
               <input
                 value={title}
+                disabled={loading}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="留空自动提取"
                 className="w-full rounded-lg border px-2.5 py-2 text-[12px] outline-none focus:border-[var(--wf-accent)]"
@@ -581,9 +620,10 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
           </div>
 
           <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>标签（逗号或空格分隔，可选）</label>
+            <label className="mb-1.5 block text-[12px] font-medium" style={{ color: 'var(--wf-text-dim)' }}>标签（逗号或空格分隔，可选）</label>
             <input
               value={tagsRaw}
+              disabled={loading}
               onChange={(e) => setTagsRaw(e.target.value)}
               placeholder="例如：水利, 科普, 参考资料"
               className="w-full rounded-lg border px-3 py-2 text-[12px] outline-none focus:border-[var(--wf-accent)]"
@@ -591,14 +631,19 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
             />
           </div>
 
-          <p className="rounded-lg p-2.5 text-[11px] leading-relaxed" style={{ backgroundColor: 'var(--wf-bg)', color: 'var(--wf-text-muted)' }}>
-            并行抓取页面 CSS 与图片并转为单文件离线 HTML；自动识别微信公众号懒加载图片与 GBK 编码。若遇登录墙，可直接使用浏览器扩展一键保存。
+          <p className="text-[12px] leading-relaxed" style={{ color: 'var(--wf-text-muted)' }}>
+            {loading ? '正在下载页面和资源，完成后将保存为 HTML。' : '公开网页可保存为离线 HTML。需要登录的网页可通过浏览器扩展保存。'}
           </p>
         </div>
 
         <div className="flex justify-end gap-2 border-t px-4 py-3" style={{ borderColor: 'var(--wf-border)', backgroundColor: 'var(--wf-sidebar)' }}>
-          <button type="button" disabled={loading} onClick={onClose} className="rounded-lg border px-3.5 py-1.5 text-[12px] hover:bg-[var(--wf-hover)]" style={{ borderColor: 'var(--wf-border)' }}>
-            取消
+          <button
+            type="button"
+            onClick={loading ? () => requestRef.current?.abort() : onClose}
+            className="rounded-lg border px-3.5 py-1.5 text-[12px] hover:bg-[var(--wf-hover)]"
+            style={{ borderColor: 'var(--wf-border-strong)' }}
+          >
+            {loading ? '取消抓取' : '取消'}
           </button>
           <button
             type="submit"
@@ -607,7 +652,7 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
             style={{ backgroundColor: 'var(--wf-accent)', color: 'var(--wf-accent-fg)' }}
           >
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {loading ? '正在并行抓取内联…' : '开始抓取'}
+            {loading ? '正在抓取…' : '开始抓取'}
           </button>
         </div>
       </form>
@@ -707,7 +752,7 @@ export const ConfirmModal: React.FC<{
             className="rounded-lg px-4 py-1.5 text-[12px] font-semibold"
             style={{
               backgroundColor: state.danger ? 'var(--wf-error)' : 'var(--wf-accent)',
-              color: state.danger ? '#ffffff' : 'var(--wf-accent-fg)',
+              color: state.danger ? 'var(--wf-error-fg)' : 'var(--wf-accent-fg)',
             }}
           >
             {state.primaryLabel}

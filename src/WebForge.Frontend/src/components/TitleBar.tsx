@@ -149,9 +149,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             }}
             className="flex max-w-[210px] items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)]"
             style={{ color: vault.isOpen ? 'var(--wf-text)' : 'var(--wf-text-dim)' }}
-            title={vault.isOpen ? vault.vaultPath : '点击打开 Vault 文件夹'}
+            title={vault.isOpen ? vault.vaultPath : '打开本地文件夹'}
           >
-            <span className="truncate">{vault.isOpen ? vault.vaultName : '选择 Vault...'}</span>
+            <span className="truncate">{vault.isOpen ? vault.vaultName : '打开本地文件夹…'}</span>
             <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
           </button>
 
@@ -172,8 +172,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--wf-hover)]"
               >
                 <FolderOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--wf-accent)' }} />
-                <span className="flex-1 font-medium">打开其他 Vault 文件夹…</span>
-                <kbd className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>Ctrl+O</kbd>
+                <span className="flex-1 font-medium">打开其他本地文件夹…</span>
+                <kbd className="text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>Ctrl+O</kbd>
               </button>
 
               {vault.isOpen && (
@@ -194,7 +194,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {recentVaults.length > 0 && (
                 <>
                   <div className="my-1.5 border-t" style={{ borderColor: 'var(--wf-border)' }} />
-                  <div className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
+                  <div className="px-2.5 py-1 text-[12px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
                     最近打开的 Vault
                   </div>
                   <div className="max-h-48 overflow-y-auto">
@@ -215,7 +215,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                             <div className="truncate text-[12px] font-medium" style={{ color: active ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
                               {shortName}
                             </div>
-                            <div className="truncate text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                            <div className="truncate text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
                               {vp}
                             </div>
                           </div>
@@ -232,11 +232,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* 中间：Spotlight 命令面板入口 */}
-      <div className="mx-3 flex max-w-[420px] flex-1 justify-center">
+      <div className="mx-3 flex min-w-0 max-w-[420px] flex-1 justify-center">
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="flex h-[26px] w-full max-w-[360px] items-center justify-between gap-2 rounded-lg border px-2.5 text-[12px] transition-all hover:border-[var(--wf-border-strong)]"
+          className="flex h-[28px] min-w-0 w-full max-w-[360px] items-center justify-between gap-2 rounded-lg border px-2.5 text-[12px] transition-all hover:border-[var(--wf-border-strong)]"
           style={{
             backgroundColor: 'var(--wf-bg)',
             borderColor: 'var(--wf-border)',
@@ -245,7 +245,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         >
           <span className="flex items-center gap-1.5 truncate">
             <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">搜索页面、正文内容或命令…</span>
+            <span className="truncate">快速打开页面或命令…</span>
           </span>
           <kbd
             className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
@@ -288,7 +288,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 <span
                   className="rounded-full px-1.5 text-[10px] font-semibold"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--wf-warning) 22%, transparent)',
+                    backgroundColor: 'color-mix(in srgb, var(--wf-warning) 12%, transparent)',
                     color: 'var(--wf-warning)',
                   }}
                 >
@@ -358,7 +358,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     <GitBranch className="h-3.5 w-3.5" style={{ color: 'var(--wf-warning)' }} />
                     查看变更与提交
                   </span>
-                  <span className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                  <span className="text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
                     {dirtyCount > 0 ? `${dirtyCount} 项` : '干净'}
                   </span>
                 </button>
@@ -450,7 +450,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                         <div className="text-[12px] font-medium" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
                           {t.name}
                         </div>
-                        <div className="text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                        <div className="text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
                           {t.subtitle}
                         </div>
                       </div>

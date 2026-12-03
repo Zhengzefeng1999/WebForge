@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { GitCommitDetail, GitLogEntry, GitOverview, VaultSnapshot } from '../types';
 import { api } from '../api';
+import { ConfirmModal } from './Overlays';
 
 interface GitModalProps {
   open: boolean;
@@ -23,6 +24,7 @@ interface GitModalProps {
   git: GitOverview | null;
   isSyncing: boolean;
   onClose: () => void;
+  onOpenConflict?: (path: string) => void;
   onGitUpdated: (overview: GitOverview, vault?: VaultSnapshot) => void;
   onPull: () => Promise<void>;
   onPush: () => Promise<void>;
@@ -38,6 +40,7 @@ export const GitModal: React.FC<GitModalProps> = ({
   git,
   isSyncing,
   onClose,
+  onOpenConflict,
   onGitUpdated,
   onPull,
   onPush,
@@ -50,6 +53,8 @@ export const GitModal: React.FC<GitModalProps> = ({
   const [committing, setCommitting] = useState(false);
   const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
   const [changeDiff, setChangeDiff] = useState('');
+  const [mergingAction, setMergingAction] = useState(false);
+  const [confirmAbort, setConfirmAbort] = useState(false);
 
   // History
   const [commits, setCommits] = useState<GitLogEntry[]>([]);
@@ -135,6 +140,8 @@ export const GitModal: React.FC<GitModalProps> = ({
   };
 
   const handleCommit = async () => {
+    if (committing || mergingAction || git?.hasConflicts) return;
+
     const msg = commitMsg.trim();
     if (!msg) {
       onNotify('warning', '请输入提交说明');
@@ -160,12 +167,29 @@ export const GitModal: React.FC<GitModalProps> = ({
   };
 
   const handleAbortMerge = async () => {
+    setMergingAction(true);
     try {
       const res = await api.gitAbortMerge();
       onGitUpdated(res.overview, res.vault);
       onNotify(res.success ? 'success' : 'error', res.message);
     } catch (e) {
       onNotify('error', '放弃合并失败', (e as Error).message);
+    } finally {
+      setMergingAction(false);
+    }
+  };
+
+  const handleResolveConflict = async (path: string) => {
+    setMergingAction(true);
+    try {
+      const res = await api.gitResolveConflict(path);
+      onGitUpdated(res.overview);
+      onNotify(res.success ? 'success' : 'warning', res.message);
+      if (res.success && selectedChangePath === path) void loadFileDiff(path);
+    } catch (e) {
+      onNotify('error', '标记冲突失败', (e as Error).message);
+    } finally {
+      setMergingAction(false);
     }
   };
 
@@ -296,7 +320,7 @@ export const GitModal: React.FC<GitModalProps> = ({
               <>
                 <button
                   type="button"
-                  disabled={isSyncing}
+                  disabled={isSyncing || git.mergeInProgress}
                   onClick={() => void onPull()}
                   className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)] disabled:opacity-50"
                   style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
@@ -306,7 +330,7 @@ export const GitModal: React.FC<GitModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={isSyncing}
+                  disabled={isSyncing || git.mergeInProgress}
                   onClick={() => void onPush()}
                   className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)] disabled:opacity-50"
                   style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text)' }}
@@ -328,23 +352,55 @@ export const GitModal: React.FC<GitModalProps> = ({
         </div>
 
         {/* 安全警告：如果检测到 .webforge/ 被历史跟踪或冲突 */}
-        {git && (git.hasConflicts || git.trackedLocalStateFiles.length > 0 || git.sourceRepoGuardMessage) && (
+        {git && (git.hasConflicts || git.mergeInProgress || git.trackedLocalStateFiles.length > 0 || git.sourceRepoGuardMessage) && (
           <div className="space-y-1.5 border-b px-4 py-2.5" style={{ borderColor: 'var(--wf-border)', backgroundColor: 'var(--wf-bg)' }}>
-            {git.hasConflicts && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--wf-error)', color: 'var(--wf-error)', backgroundColor: 'color-mix(in srgb, var(--wf-error) 10%, transparent)' }}>
-                <span className="flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  检测到 {git.conflictedFiles.length} 个合并冲突文件，可在编辑器中手动解决或放弃本次合并。
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleAbortMerge()}
-                  className="flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold text-white"
-                  style={{ backgroundColor: 'var(--wf-error)' }}
-                >
-                  <RotateCcw className="h-3 w-3" /> 放弃合并
-                </button>
+            {git.mergeInProgress && (
+              <div className="space-y-1.5 rounded-lg border px-3 py-2 text-[12px]" style={{ borderColor: 'var(--wf-warning)', color: 'var(--wf-text)' }}>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: 'var(--wf-warning)' }} />
+                    {git.hasConflicts
+                      ? `还有 ${git.conflictedFiles.length} 个文件冲突。修改并保存后，逐个标记为已解决。`
+                      : '冲突已全部解决。请检查暂存的变更，然后提交合并。'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={mergingAction || committing}
+                    onClick={() => setConfirmAbort(true)}
+                    className="flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold text-white disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--wf-error)' }}
+                  >
+                    <RotateCcw className="h-3 w-3" /> 放弃合并
+                  </button>
+                </div>
+                {git.conflictedFiles.length > 0 && (
+                  <ul className="max-h-28 space-y-1 overflow-y-auto">
+                    {git.conflictedFiles.map((path) => (
+                      <li key={path} className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono" title={path}>{path}</span>
+                        <div className="flex shrink-0 gap-1">
+                          {onOpenConflict && /\.html?$/i.test(path) && (
+                            <button type="button" className="rounded border px-2 py-1 hover:bg-[var(--wf-hover)]" onClick={() => onOpenConflict(path)}>
+                              打开编辑器
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={mergingAction}
+                            className="rounded border px-2 py-1 hover:bg-[var(--wf-hover)] disabled:opacity-50"
+                            onClick={() => void handleResolveConflict(path)}
+                          >
+                            标记为已解决
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
+            )}
+            {git.hasConflicts && !git.mergeInProgress && (
+              <div role="status" style={{ color: 'var(--wf-warning)' }}>当前 Git 操作存在冲突，请在终端处理。</div>
             )}
             {git.trackedLocalStateFiles.length > 0 && (
               <div className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[11.5px]" style={{ borderColor: 'var(--wf-warning)', color: 'var(--wf-warning)' }}>
@@ -404,6 +460,11 @@ export const GitModal: React.FC<GitModalProps> = ({
                             {c.statusCode}
                           </span>
                           <span className="truncate font-mono text-[11.5px]">{c.filePath}</span>
+                          {git.mergeInProgress && c.statusCode !== 'U' && (
+                            <span className="ml-auto shrink-0 text-[10px]" style={{ color: 'var(--wf-text-muted)' }}>
+                              {c.isStaged ? '已暂存' : '仅工作区'}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -439,12 +500,12 @@ export const GitModal: React.FC<GitModalProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={committing || !git?.changes.length}
+                  disabled={committing || mergingAction || git?.hasConflicts || (!git?.mergeInProgress && !git?.changes.length)}
                   onClick={() => void handleCommit()}
                   className="w-full rounded-lg py-2 text-[12.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40"
                   style={{ backgroundColor: 'var(--wf-accent)', color: 'var(--wf-accent-fg)' }}
                 >
-                  {committing ? '正在提交…' : '提交全部变更 (Commit)'}
+                  {committing ? '正在提交…' : git?.mergeInProgress ? '提交合并' : '提交全部变更 (Commit)'}
                 </button>
               </div>
             </div>
@@ -649,6 +710,16 @@ export const GitModal: React.FC<GitModalProps> = ({
           </div>
         )}
       </div>
+      <ConfirmModal
+        state={confirmAbort ? {
+          title: '放弃本次合并？',
+          message: '此次合并带来的变更及已保存的冲突处理会撤销。其他文件中的本地修改和未跟踪文件会保留。',
+          danger: true,
+          primaryLabel: '放弃合并',
+          onPrimary: handleAbortMerge,
+        } : null}
+        onClose={() => setConfirmAbort(false)}
+      />
     </div>
   );
 };
