@@ -202,6 +202,15 @@ export interface BootstrapResponse {
   git: GitOverview | null;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  available: boolean;
+  canInstall: boolean;
+  packageBytes?: number | null;
+  releaseUrl: string;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';

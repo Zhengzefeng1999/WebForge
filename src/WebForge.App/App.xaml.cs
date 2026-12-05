@@ -12,7 +12,7 @@ public partial class App : System.Windows.Application
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
@@ -32,6 +32,38 @@ public partial class App : System.Windows.Application
         };
 
         base.OnStartup(e);
+
+        if (e.Args is [UpdateInstaller.ApplyArgument, var session])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try
+            {
+                await UpdateInstaller.RunWorkerAsync(session);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                AppendErrorLog(ex, "Update");
+                MessageBox.Show(ex.Message, "WebForge 更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(1);
+            }
+            return;
+        }
+
+        UpdateInstaller.CleanOldSessions();
+        var readySession = e.Args is [UpdateInstaller.StartupArgument, var id] ? id : null;
+        try
+        {
+            var window = new MainWindow(readySession);
+            MainWindow = window;
+            window.Show();
+        }
+        catch (Exception ex) when (readySession != null)
+        {
+            UpdateInstaller.ConfirmStartup(readySession, ex.Message);
+            AppendErrorLog(ex, "Update startup");
+            Shutdown(1);
+        }
     }
 
     private static void AppendErrorLog(Exception? ex, string scope)

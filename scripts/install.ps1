@@ -11,11 +11,13 @@ if (-not (Test-Path $ExeSource)) {
 }
 $InstallDir  = Join-Path $env:LOCALAPPDATA 'Programs\WebForge'
 $ExeTarget   = Join-Path $InstallDir 'WebForge.exe'
-$Version     = '3.0.0'   # bump with each release
 
 if (-not (Test-Path $ExeSource)) {
     Write-Error "publish\WebForge.exe not found. Run 'dotnet publish src/WebForge.App -c Release -r win-x64 --self-contained true -o publish' first."
 }
+$Version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $ExeSource).Path).ProductVersion -split '\+', 2 |
+    Select-Object -First 1
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid WebForge executable version.' }
 
 # 1. Copy exe to per-user install dir (stable location, survives dev folder moves)
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

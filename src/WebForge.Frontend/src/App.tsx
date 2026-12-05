@@ -31,6 +31,7 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { MetadataDrawer } from './components/MetadataDrawer';
 import { GitModal } from './components/GitModal';
 import { WelcomeView } from './components/WelcomeView';
+import { UpdateDialog } from './components/UpdateDialog';
 import {
   CommandPalette,
   ConfirmModal,
@@ -90,6 +91,7 @@ export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [apiPort, setApiPort] = useState(getBootConfig().apiPort);
+  const [version, setVersion] = useState(getBootConfig().version);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [vault, setVault] = useState<VaultSnapshot>(EMPTY_VAULT);
   const [git, setGit] = useState<GitOverview | null>(null);
@@ -128,6 +130,7 @@ export const App: React.FC = () => {
     tab: 'changes',
   });
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [updateDialog, setUpdateDialog] = useState<{ installVersion?: string } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   const [saveConflict, setSaveConflict] = useState<{
@@ -143,6 +146,9 @@ export const App: React.FC = () => {
 
   // Refs 给防抖/WebSocket/快捷键使用，避免闭包陈旧值
   const openTabsRef = useRef(openTabs);
+  const metadataDraftPaths = useRef<string[]>([]);
+  const approvedUpdate = useRef<{ vaultId: string | null | undefined; discarded: OpenTab[] } | null>(null);
+  const trackMetadataDrafts = useCallback((paths: string[]) => { metadataDraftPaths.current = paths; }, []);
   const setOpenTabs = useCallback((updater: OpenTab[] | ((tabs: OpenTab[]) => OpenTab[])) => {
     const next = typeof updater === 'function' ? updater(openTabsRef.current) : updater;
     openTabsRef.current = next;
@@ -381,7 +387,7 @@ export const App: React.FC = () => {
   // ═══════ 脏标签保护（关闭标签 / 切换 Vault / 退出应用） ═══════
 
   const guardDirtyAction = useCallback(
-    (tabsToCheck: OpenTab[], title: string, proceed: () => void | Promise<void>) => {
+    (tabsToCheck: OpenTab[], title: string, proceed: (discarded?: OpenTab[]) => void | Promise<void>) => {
       const dirty = tabsToCheck.filter((t) => t.isDirty);
       if (dirty.length === 0) {
         void proceed();
@@ -405,7 +411,7 @@ export const App: React.FC = () => {
           await proceed();
         },
         onSecondary: async () => {
-          await proceed();
+          await proceed(dirty);
         },
       });
     },
@@ -425,6 +431,35 @@ export const App: React.FC = () => {
       return next;
     });
   }, [enqueueDocumentOperation, setOpenTabs]);
+
+  const requestUpdateInstall = (installVersion: string) => {
+    setUpdateDialog(null);
+    const metadataDraft = openTabsRef.current.find((tab) => metadataDraftPaths.current.includes(tab.path));
+    if (metadataDraft) {
+      setActiveTabPath(metadataDraft.path);
+      setMetaDrawerOpen(true);
+      notify('warning', '请先保存页面属性，再继续升级', metadataDraft.title);
+      return;
+    }
+    const vaultId = vaultRef.current.vaultId;
+    guardDirtyAction(openTabsRef.current, '升级 WebForge 前保存修改？',
+      (discarded = []) => {
+        approvedUpdate.current = { vaultId, discarded };
+        setUpdateDialog({ installVersion });
+      });
+  };
+
+  const verifyUpdateCanClose = useCallback(() => {
+    const approved = approvedUpdate.current;
+    if (!approved || approved.vaultId !== vaultRef.current.vaultId || vaultSwitchRef.current)
+      throw new Error('收藏库已切换，请重新检查更新。');
+    const hasNewDraft = openTabsRef.current.some((tab) =>
+      metadataDraftPaths.current.includes(tab.path) ||
+      (tab.isDirty && !approved.discarded.some((entry) => entry.path === tab.path && entry.content === tab.content))
+    );
+    if (hasNewDraft)
+      throw new Error('有新的未保存修改，请先保存后重新升级。');
+  }, []);
 
   const requestCloseTab = useCallback(
     (path: string) => {
@@ -611,6 +646,7 @@ export const App: React.FC = () => {
       .then((data) => {
         if (disposed) return;
         setApiPort(data.apiPort);
+        setVersion(data.version);
         setSettings(data.settings);
         vaultRef.current = data.vault;
         setApiVaultId(data.vault.vaultId);
@@ -623,6 +659,7 @@ export const App: React.FC = () => {
         if (!disposed) {
           setBootError(err.message);
           setBooting(false);
+          postNative({ type: 'app:startup-failed', message: err.message });
         }
       });
 
@@ -636,6 +673,10 @@ export const App: React.FC = () => {
       }
     };
   }, [guardDirtyAction, notify, openFile, refreshVault, reportImport]);
+
+  useEffect(() => {
+    if (!booting && !bootError) postNative({ type: 'app:ready' });
+  }, [booting, bootError]);
 
   // ═══════ 编辑器输入 → 220ms 防抖推送内存实时预览缓冲 ═══════
 
@@ -1052,7 +1093,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (vaultSwitchRef.current) return;
+      if (vaultSwitchRef.current || updateDialog) return;
       const target = e.target as HTMLElement | null;
       const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       const treeFocused = target?.closest('[data-vault-tree]');
@@ -1122,7 +1163,7 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [executeShortcut, selectedNodePath]);
+  }, [executeShortcut, selectedNodePath, updateDialog]);
 
   // 关闭标签页右键菜单
   useEffect(() => {
@@ -1275,6 +1316,7 @@ export const App: React.FC = () => {
         onOpenGitModal={(tab) => setGitModal({ open: true, tab })}
         onGitPull={() => void handleGitPull()}
         onGitPush={() => void handleGitPush()}
+        onCheckUpdates={() => setUpdateDialog({})}
       />
 
       {/* ═══════════ 2. 主体工作区 ═══════════ */}
@@ -1584,6 +1626,7 @@ export const App: React.FC = () => {
               allTags={vault.tags}
               onSaveMeta={handleSaveMeta}
               onClose={() => setMetaDrawerOpen(false)}
+              onDraftsChange={trackMetadataDrafts}
             />
           </div>
 
@@ -1646,7 +1689,7 @@ export const App: React.FC = () => {
             :{apiPort}
           </span>
           <span className="font-semibold" style={{ color: 'var(--wf-accent)' }}>
-            WebForge v3.0
+            WebForge v{version}
           </span>
         </div>
       </footer>
@@ -1775,6 +1818,17 @@ export const App: React.FC = () => {
       />
 
       <ConfirmModal state={confirmDialog} onClose={() => setConfirmDialog(null)} />
+      {updateDialog && (
+        <UpdateDialog
+          key={updateDialog.installVersion ?? 'check'}
+          currentVersion={version}
+          installVersion={updateDialog.installVersion}
+          onClose={() => setUpdateDialog(null)}
+          onInstall={requestUpdateInstall}
+          onCheckAgain={() => setUpdateDialog({})}
+          onBeforeApply={verifyUpdateCanClose}
+        />
+      )}
       {saveConflict && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-5">
           <section role="dialog" aria-modal="true" aria-labelledby="save-conflict-title"

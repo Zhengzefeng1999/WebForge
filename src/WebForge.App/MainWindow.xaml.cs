@@ -18,17 +18,24 @@ public partial class MainWindow : Window
     private bool _restoreMaximized;
     private bool _forceClose;
     private bool _webViewInitialized;
+    private string? _updateReadySession;
 
-    public MainWindow()
+    public MainWindow(string? updateReadySession = null)
     {
         InitializeComponent();
 
         _state = new AppStateManager();
         _server = new LocalBackendServer(_state);
+        _updateReadySession = updateReadySession;
 
         _state.PickVaultFolderHandler = PickVaultFolderAsync;
         _state.PickHtmlFilesHandler = PickHtmlFilesAsync;
         _state.ThemeUpdatedHandler = ApplyNativeTheme;
+        _state.CloseForUpdateHandler = () => Dispatcher.BeginInvoke(() =>
+        {
+            _forceClose = true;
+            Close();
+        });
         _state.ActivateWindowHandler = () => Dispatcher.BeginInvoke(() =>
         {
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -200,6 +207,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (FinishUpdateStartup(ex.Message)) return;
             MessageBox.Show(
                 $"WebForge 初始化失败：\n\n{ex.Message}\n\n请确认已安装 Microsoft Edge WebView2 Runtime。",
                 "WebForge", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -242,7 +250,7 @@ public partial class MainWindow : Window
             internalToken = _server.InternalToken,
             previewBaseUrl = _server.PreviewBaseUrl,
             apiPort = _server.ApiPort,
-            version = "3.0.0",
+            version = AppVersion.Text,
             maximized = WindowState == WindowState.Maximized,
         });
         await core.AddScriptToExecuteOnDocumentCreatedAsync($"window.__WEBFORGE_BOOT__ = {bootJson};");
@@ -292,6 +300,16 @@ public partial class MainWindow : Window
 
             switch (type)
             {
+                case "app:ready":
+                    if (IsApplicationWebView(e.Source)) FinishUpdateStartup(null);
+                    break;
+
+                case "app:startup-failed":
+                    if (IsApplicationWebView(e.Source))
+                        FinishUpdateStartup(root.TryGetProperty("message", out var message)
+                            ? message.GetString() ?? "工作台加载失败。" : "工作台加载失败。");
+                    break;
+
                 case "window:drag":
                     BeginNativeWindowAction(NativeMethods.HTCAPTION);
                     break;
@@ -465,6 +483,23 @@ public partial class MainWindow : Window
     }
 
     // ═══════ 退出前未保存保护 ═══════
+
+    private static bool IsApplicationWebView(string source) =>
+        Uri.TryCreate(source, UriKind.Absolute, out var address) &&
+        address.Scheme == Uri.UriSchemeHttps && address.IsDefaultPort && address.Host == "app.webforge.local";
+
+    private bool FinishUpdateStartup(string? error)
+    {
+        if (_updateReadySession == null) return false;
+        var recorded = UpdateInstaller.ConfirmStartup(_updateReadySession, error);
+        _updateReadySession = null;
+        if (error != null || !recorded)
+        {
+            _forceClose = true;
+            Dispatcher.BeginInvoke(Close);
+        }
+        return true;
+    }
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {

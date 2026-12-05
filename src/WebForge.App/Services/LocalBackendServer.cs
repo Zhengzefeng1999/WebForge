@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -37,6 +38,9 @@ public sealed class LocalBackendServer : IDisposable
     private readonly string _extensionToken;
     private readonly string _internalToken;
     private readonly FileExtensionContentTypeProvider _contentTypeProvider = new();
+    private readonly GitHubUpdateService _updates = new();
+    private int _installingUpdate;
+    private string? _preparedUpdate;
 
     private WebApplication? _apiApp;
     private WebApplication? _previewApp;
@@ -156,7 +160,7 @@ public sealed class LocalBackendServer : IDisposable
                 Status = "ok",
                 Port = ApiPort,
                 Token = ExtensionTokenFor(vaultId),
-                Version = "3.0.0",
+                Version = AppVersion.Text,
                 VaultOpen = vault != null,
                 VaultName = vault?.Config.VaultName ?? "",
                 VaultId = vaultId,
@@ -324,13 +328,98 @@ public sealed class LocalBackendServer : IDisposable
             if (!Auth(ctx)) return Deny();
             return Results.Json(new
             {
-                version = "3.0.0",
+                version = AppVersion.Text,
                 apiPort = ApiPort,
                 previewBaseUrl = PreviewBaseUrl,
                 settings = _state.Settings,
                 vault = _state.BuildVaultSnapshot(),
                 git = _state.Git?.GetOverview(),
             }, JsonOpts);
+        });
+
+        app.MapGet("/internal/update/check", async (HttpContext ctx) =>
+        {
+            if (!Auth(ctx)) return Deny();
+            try
+            {
+                var update = await _updates.CheckAsync(AppVersion.Current, ctx.RequestAborted);
+                return Results.Json(new
+                {
+                    currentVersion = AppVersion.Text,
+                    latestVersion = update?.Version.ToString(3) ?? AppVersion.Text,
+                    available = update != null,
+                    canInstall = update?.Package != null && _state.CloseForUpdateHandler != null && IsDesktopUi(ctx),
+                    packageBytes = update?.Package?.Size,
+                    releaseUrl = update?.ReleaseUrl ?? GitHubUpdateService.ReleasesUrl,
+                }, JsonOpts);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or OperationCanceledException)
+            {
+                return Results.Json(new { error = $"暂时无法检查 GitHub 更新。{ex.Message}" }, statusCode: 502);
+            }
+        });
+
+        app.MapPost("/internal/update/download", async (HttpContext ctx, UpdateDownloadRequest req) =>
+        {
+            if (!Auth(ctx) || !IsDesktopUi(ctx))
+                return Deny();
+            if (_state.CloseForUpdateHandler == null)
+                return Results.Json(new { error = "请在 WebForge 桌面窗口内开始升级。" }, statusCode: 409);
+            if (Interlocked.CompareExchange(ref _installingUpdate, 1, 0) != 0)
+                return Results.Json(new { error = "已有更新在处理，请稍候。" }, statusCode: 409);
+
+            try
+            {
+                DiscardPreparedUpdate();
+                var update = await _updates.CheckAsync(AppVersion.Current, ctx.RequestAborted);
+                if (update?.Package == null || update.Version.ToString(3) != req.Version)
+                    return Results.Json(new { error = "可用更新已发生变化，请重新检查。" }, statusCode: 409);
+                _preparedUpdate = await UpdateInstaller.PrepareAsync(_updates, update, ctx.RequestAborted);
+                return Results.Json(new { id = _preparedUpdate }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ctx.RequestAborted.IsCancellationRequested ? "已取消更新。" : ex.Message },
+                    statusCode: ctx.RequestAborted.IsCancellationRequested ? 499 : 400);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _installingUpdate, 0);
+            }
+        });
+
+        app.MapPost("/internal/update/install", async (HttpContext ctx, UpdateInstallRequest req) =>
+        {
+            if (!Auth(ctx) || !IsDesktopUi(ctx)) return Deny();
+            var close = _state.CloseForUpdateHandler;
+            if (close == null)
+                return Results.Json(new { error = "请在 WebForge 桌面窗口内开始升级。" }, statusCode: 409);
+            if (Interlocked.CompareExchange(ref _installingUpdate, 1, 0) != 0)
+                return Results.Json(new { error = "已有更新在处理，请稍候。" }, statusCode: 409);
+
+            var started = false;
+            try
+            {
+                if (_preparedUpdate == null || req.Id != _preparedUpdate)
+                    return Results.Json(new { error = "更新文件已失效，请重新检查更新。" }, statusCode: 409);
+                await UpdateInstaller.StartPreparedAsync(_preparedUpdate, ctx.RequestAborted);
+                started = true;
+                _preparedUpdate = null; // The worker now owns the staging files.
+                ctx.Response.OnCompleted(() =>
+                {
+                    close();
+                    return Task.CompletedTask;
+                });
+                return Results.Json(new { success = true }, JsonOpts);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 400);
+            }
+            finally
+            {
+                if (!started) Interlocked.Exchange(ref _installingUpdate, 0);
+            }
         });
 
         // Vault open / folder dialog picker
@@ -1232,6 +1321,10 @@ public sealed class LocalBackendServer : IDisposable
         return FixedTimeTokenEquals(provided, _internalToken);
     }
 
+    private static bool IsDesktopUi(HttpContext ctx) =>
+        ctx.Request.Headers.ContainsKey("X-WebForge-Internal-Token") &&
+        string.Equals(ctx.Request.Headers.Origin.ToString(), "https://app.webforge.local", StringComparison.OrdinalIgnoreCase);
+
     private static bool FixedTimeTokenEquals(string provided, string expected)
     {
         if (string.IsNullOrEmpty(provided)) return false;
@@ -1297,7 +1390,17 @@ public sealed class LocalBackendServer : IDisposable
         try { _previewApp?.StopAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); } catch { }
         try { _apiApp?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
         try { _previewApp?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        DiscardPreparedUpdate();
+        _updates.Dispose();
         _cts?.Dispose();
+    }
+
+    private void DiscardPreparedUpdate()
+    {
+        var id = Interlocked.Exchange(ref _preparedUpdate, null);
+        if (id == null) return;
+        try { UpdateInstaller.DiscardPrepared(id); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }
 
@@ -1308,7 +1411,7 @@ public class PingResponse
     [JsonPropertyName("status")] public string Status { get; set; } = "ok";
     [JsonPropertyName("port")] public int Port { get; set; }
     [JsonPropertyName("token")] public string Token { get; set; } = "";
-    [JsonPropertyName("version")] public string Version { get; set; } = "3.0.0";
+    [JsonPropertyName("version")] public string Version { get; set; } = AppVersion.Text;
     [JsonPropertyName("vaultOpen")] public bool VaultOpen { get; set; }
     [JsonPropertyName("vaultName")] public string VaultName { get; set; } = "";
     [JsonPropertyName("vaultId")] public string? VaultId { get; set; }
@@ -1343,6 +1446,8 @@ public class OpenFileRequest
 }
 
 public record PathRequest(string Path);
+public record UpdateDownloadRequest(string Version);
+public record UpdateInstallRequest(string Id);
 public record CreateFileRequest(string? Folder, string? FileName, string? Title, string? TemplateId);
 public record SaveFileRequest(string Path, string? Html, HtmlDocumentMeta? Meta, string? ExpectedVersion = null);
 public record UpdateMetaRequest(string Path, HtmlDocumentMeta Meta, string? ExpectedVersion = null);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ExternalLink, Hash, Pin, Save, X, Clock, FileText, Link2 } from 'lucide-react';
 import type { HtmlDocumentMeta, OpenTab, TagEntry } from '../types';
 import { postNative } from '../api';
@@ -10,6 +10,7 @@ interface MetadataDrawerProps {
   allTags: TagEntry[];
   onSaveMeta: (path: string, meta: HtmlDocumentMeta) => Promise<boolean>;
   onClose: () => void;
+  onDraftsChange: (paths: string[]) => void;
 }
 
 type MetadataDraft = {
@@ -38,9 +39,13 @@ export const MetadataDrawer: React.FC<MetadataDrawerProps> = ({
   allTags,
   onSaveMeta,
   onClose,
+  onDraftsChange,
 }) => {
   const [drafts, setDrafts] = useState(new Map<string, Partial<MetadataDraft>>());
   const [savingPaths, setSavingPaths] = useState(new Set<string>());
+  useEffect(() => {
+    onDraftsChange([...drafts.keys()]);
+  }, [drafts, onDraftsChange]);
 
   if (!visible || !tab) return null;
 

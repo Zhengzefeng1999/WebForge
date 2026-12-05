@@ -36,6 +36,7 @@ public sealed class AppStateManager : IDisposable
     public Func<Task<string?>>? PickVaultFolderHandler { get; set; }
     public Func<Task<string[]?>>? PickHtmlFilesHandler { get; set; }
     public Action<string, bool>? ThemeUpdatedHandler { get; set; }
+    public Action? CloseForUpdateHandler { get; set; }
     public Action? ActivateWindowHandler { get; set; }
 
     private static readonly JsonSerializerOptions CamelJson = new()

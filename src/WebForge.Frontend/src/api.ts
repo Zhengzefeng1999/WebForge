@@ -9,6 +9,7 @@ import type {
   ImportResult,
   SavedDocument,
   SearchResult,
+  UpdateInfo,
   VaultSnapshot,
 } from './types';
 
@@ -33,7 +34,7 @@ export function getBootConfig(): BootConfig {
     internalToken: params.get('token') || '',
     previewBaseUrl: params.get('preview') || 'http://127.0.0.1:18622',
     apiPort: Number(params.get('port') || 18522),
-    version: '3.0.0',
+    version: '3.0.1',
     maximized: false,
   };
 }
@@ -98,6 +99,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   bootstrap: () => request<BootstrapResponse>('/internal/bootstrap'),
+
+  checkForUpdates: (signal?: AbortSignal) => request<UpdateInfo>('/internal/update/check', { signal }),
+
+  downloadUpdate: (version: string, signal: AbortSignal) =>
+    request<{ id: string }>('/internal/update/download', { method: 'POST', body: JSON.stringify({ version }), signal }),
+
+  installUpdate: (id: string) =>
+    request<{ success: boolean }>('/internal/update/install', { method: 'POST', body: JSON.stringify({ id }) }),
 
   pickVault: () =>
     request<{ cancelled: boolean; vault?: VaultSnapshot; git?: GitOverview | null; settings?: AppSettings }>(

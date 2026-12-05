@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WebForge Collector",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "一键保存网页到 WebForge v3.0 桌面知识库（支持分类文件夹与标签）",
   "author": "WebForge",
   "icons": {

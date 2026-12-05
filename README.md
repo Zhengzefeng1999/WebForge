@@ -51,6 +51,12 @@
 
 ## 🚀 构建与安装
 
+### 下载与升级
+
+从 [GitHub Releases](https://github.com/Zhengzefeng1999/WebForge/releases/latest) 下载 Windows 便携 EXE 或安装 ZIP。首次从 v3.0.0 升级时，先退出旧程序，再运行新版安装 ZIP 中的「安装.bat」或打开新版便携 EXE。
+
+从 v3.0.1 起，点击主窗口右上角的「检查更新」，发现新版后选择「升级并重启」。程序从 GitHub Release 获取对应版本的 EXE，并验证发布资产的 SHA-256 后更新。
+
 ### 环境依赖
 - [.NET 8.0 SDK](https://dotnet.microsoft.com/) (Windows x64)
 - [Node.js 20+](https://nodejs.org/)
@@ -66,6 +72,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 1. 编译 `src/WebForge.Frontend`（React 19 + TypeScript + Tailwind + Monaco + xterm.js）输出到 `src/WebForge.App/wwwroot`
 2. 运行 `tests/WebForge.Tests` 全部单元与集成测试（元数据、Vault、Git 安全、双源隔离服务、Windows ConPTY）
 3. 打包自包含单文件 `publish/WebForge.exe`
+
+加上 `-Package` 会在 `release/` 生成 GitHub Release 的两个附件。发布标签使用 `v<主版本>.<次版本>.<修订版本>`，EXE 资产保留脚本生成的 `WebForge-v<版本>.exe` 文件名，供软件内更新识别。
 
 ### 注册到开始菜单（免管理员权限）
 
@@ -95,6 +103,12 @@ WebForge/
 ---
 
 ## 📜 更新日志
+
+### v3.0.1 — 收藏库工作流与软件内更新
+
+- 增加「检查更新」与「升级并重启」。
+- 修复 Git 冲突恢复、保存时的版本冲突、跨收藏库操作、预览与终端会话。
+- 改善 HTML 导入与网页收藏反馈、窄窗口布局、设备预览和主题文字可读性。
 
 ### v3.0.0 — 架构重塑、现代美学重构与全量稳定性加固
 

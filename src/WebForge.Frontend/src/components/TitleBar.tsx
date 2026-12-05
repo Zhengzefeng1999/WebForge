@@ -18,6 +18,7 @@ import {
   ArrowUpFromLine,
   AlertTriangle,
   FolderRoot,
+  RefreshCw,
 } from 'lucide-react';
 import { THEMES, type ThemeDefinition } from '../themes';
 import type { GitOverview, VaultSnapshot } from '../types';
@@ -42,6 +43,7 @@ interface TitleBarProps {
   onOpenGitModal: (tab: 'changes' | 'history' | 'config') => void;
   onGitPull: () => void;
   onGitPush: () => void;
+  onCheckUpdates: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -63,6 +65,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenGitModal,
   onGitPull,
   onGitPush,
+  onCheckUpdates,
 }) => {
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -475,6 +478,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           }}
         >
           <Terminal className="h-4 w-4" />
+        </button>
+
+        <button type="button" onClick={onCheckUpdates} title="检查 WebForge 更新"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium hover:bg-[var(--wf-hover)]"
+          style={{ color: 'var(--wf-text-dim)' }}>
+          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+          检查更新
         </button>
 
         {/* 分隔竖线 */}
