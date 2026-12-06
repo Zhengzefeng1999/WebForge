@@ -340,4 +340,30 @@ public class CoreAndBackendTests : IDisposable
         var completed = await Task.WhenAny(gotMarker.Task, Task.Delay(5000));
         Assert.True(completed == gotMarker.Task, $"未收到 ConPTY 终端回显，当前输出：{output}");
     }
+
+    // ═══════ 6. 活跃 WebSocket 连接下服务关闭不得死锁（修复更新重启卡死回归测试） ═══════
+
+    [Fact]
+    public async Task LocalBackendServer_DisposesPromptlyWithActiveEventWebSocket()
+    {
+        using var state = new AppStateManager(persistSettings: false);
+        var server = new LocalBackendServer(state);
+        await server.StartAsync();
+
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        var wsUri = new Uri(server.ApiBaseUrl.Replace("http://", "ws://") +
+            $"/internal/ws/events?token={Uri.EscapeDataString(server.InternalToken)}");
+        await ws.ConnectAsync(wsUri, CancellationToken.None);
+        Assert.Equal(System.Net.WebSockets.WebSocketState.Open, ws.State);
+
+        // 即使先调用 server.Dispose() 再调用 state.Dispose()（模拟旧退出顺序），也必须在 3 秒内无死锁结束
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var disposeTask = Task.Run(() =>
+        {
+            server.Dispose();
+            state.Dispose();
+        });
+        var finished = await Task.WhenAny(disposeTask, Task.Delay(3000));
+        Assert.True(finished == disposeTask, $"关闭存在活跃 WebSocket 的后端服务超时（已耗时 {sw.ElapsedMilliseconds}ms）");
+    }
 }

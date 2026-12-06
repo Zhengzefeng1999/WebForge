@@ -17,6 +17,7 @@ public sealed class AppStateManager : IDisposable
     private readonly object _vaultLock = new();
     private readonly ConcurrentDictionary<string, LivePreviewEntry> _liveBuffers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, WebSocket> _eventSockets = new();
+    private readonly CancellationTokenSource _shutdownCts = new();
 
     private readonly bool _persistSettings;
     private VaultService? _vault;
@@ -268,11 +269,12 @@ public sealed class AppStateManager : IDisposable
         var id = Guid.NewGuid();
         _eventSockets[id] = ws;
         var buffer = new byte[1024];
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownCts.Token);
         try
         {
-            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            while (ws.State == WebSocketState.Open && !linked.Token.IsCancellationRequested)
             {
-                var res = await ws.ReceiveAsync(buffer, ct);
+                var res = await ws.ReceiveAsync(buffer, linked.Token);
                 if (res.MessageType == WebSocketMessageType.Close) break;
             }
         }
@@ -282,8 +284,7 @@ public sealed class AppStateManager : IDisposable
             _eventSockets.TryRemove(id, out _);
             if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
-                try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None); }
-                catch { }
+                try { ws.Abort(); } catch { }
             }
         }
     }
@@ -319,6 +320,7 @@ public sealed class AppStateManager : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        try { _shutdownCts.Cancel(); } catch { }
         lock (_vaultLock)
         {
             _vault?.Dispose();
@@ -329,6 +331,7 @@ public sealed class AppStateManager : IDisposable
             try { ws.Abort(); } catch { }
         }
         _eventSockets.Clear();
+        _shutdownCts.Dispose();
     }
 
     private sealed record LivePreviewEntry(string Html, long Revision);

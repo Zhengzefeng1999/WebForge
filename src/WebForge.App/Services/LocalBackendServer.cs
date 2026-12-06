@@ -1035,7 +1035,8 @@ public sealed class LocalBackendServer : IDisposable
                 return;
             }
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-            await _state.HandleEventSocketAsync(ws, ctx.RequestAborted);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, _cts?.Token ?? CancellationToken.None);
+            await _state.HandleEventSocketAsync(ws, linked.Token);
         });
 
         // ─── WebSocket: Real Windows ConPTY Terminal ───
@@ -1052,7 +1053,8 @@ public sealed class LocalBackendServer : IDisposable
             var rows = short.TryParse(ctx.Request.Query["rows"], out var r) ? r : (short)24;
 
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-            await HandleConPtyWebSocketAsync(ws, shell, cols, rows, ctx.RequestAborted);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, _cts?.Token ?? CancellationToken.None);
+            await HandleConPtyWebSocketAsync(ws, shell, cols, rows, linked.Token);
         });
     }
 
@@ -1500,13 +1502,33 @@ public sealed class LocalBackendServer : IDisposable
         if (_disposed) return;
         _disposed = true;
         try { _cts?.Cancel(); } catch { }
-        try { _apiApp?.StopAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); } catch { }
-        try { _previewApp?.StopAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); } catch { }
-        try { _apiApp?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
-        try { _previewApp?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+
+        var stopTasks = new List<Task>(2);
+        if (_apiApp != null) stopTasks.Add(StopAndDisposeHostAsync(_apiApp));
+        if (_previewApp != null) stopTasks.Add(StopAndDisposeHostAsync(_previewApp));
+        if (stopTasks.Count > 0)
+        {
+            try { Task.WaitAll(stopTasks.ToArray(), TimeSpan.FromMilliseconds(1500)); } catch { }
+        }
+
         DiscardPreparedUpdate();
         _updates.Dispose();
         _cts?.Dispose();
+    }
+
+    private static async Task StopAndDisposeHostAsync(WebApplication app)
+    {
+        try
+        {
+            using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+            await app.StopAsync(stopCts.Token).ConfigureAwait(false);
+        }
+        catch { }
+        try
+        {
+            await app.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(600)).ConfigureAwait(false);
+        }
+        catch { }
     }
 
     private void DiscardPreparedUpdate()

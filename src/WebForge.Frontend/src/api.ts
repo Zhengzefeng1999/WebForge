@@ -34,7 +34,7 @@ export function getBootConfig(): BootConfig {
     internalToken: params.get('token') || '',
     previewBaseUrl: params.get('preview') || 'http://127.0.0.1:18622',
     apiPort: Number(params.get('port') || 18522),
-    version: '3.1.0',
+    version: '3.1.1',
     maximized: false,
   };
 }

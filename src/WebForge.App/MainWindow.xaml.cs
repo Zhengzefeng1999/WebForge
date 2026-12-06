@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private readonly Task<CoreWebView2Environment> _webViewEnvTask;
     private bool _restoreMaximized;
     private bool _forceClose;
+    private bool _closingForUpdate;
     private bool _webViewInitialized;
     private string? _updateReadySession;
 
@@ -39,6 +40,7 @@ public partial class MainWindow : Window
         _state.CloseForUpdateHandler = () => Dispatcher.BeginInvoke(() =>
         {
             _forceClose = true;
+            _closingForUpdate = true;
             Close();
         });
         _state.ActivateWindowHandler = () => Dispatcher.BeginInvoke(() =>
@@ -517,9 +519,21 @@ public partial class MainWindow : Window
         }
 
         SaveWindowBounds();
-        _server.Dispose();
-        _state.Dispose();
+        // 必须先断开所有 WebSocket 与状态服务、释放 WebView2，再停 Kestrel，避免 UI 线程死锁导致进程不退出
+        try { _state.Dispose(); } catch { }
         try { AppWebView.Dispose(); } catch { }
+        var server = _server;
+        var stopTask = Task.Run(() =>
+        {
+            try { server.Dispose(); } catch { }
+        });
+        stopTask.Wait(TimeSpan.FromMilliseconds(1500));
+
+        if (_closingForUpdate)
+        {
+            // 升级退出兜底：保证旧进程迅速释放 exe 文件句柄供 ApplyUpdate.exe 替换
+            _ = Task.Delay(1500).ContinueWith(_ => Environment.Exit(0));
+        }
     }
 
     // ═══════ Win32 P/Invoke ═══════

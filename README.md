@@ -104,6 +104,10 @@ WebForge/
 
 ## 📜 更新日志
 
+### v3.1.1 — 修复软件内更新重启卡死（退出 WebSocket/Kestrel 死锁）
+
+- 🐛 **修复更新重启卡死**：修复主窗口关闭时先停 Kestrel 再关 WebSocket 导致的 UI 线程死锁（此前会造成旧进程残留且 `ApplyUpdate.exe` 超时报错「原 WebForge 进程未退出」）。现调整为先中止 WebSocket 与状态服务、释放 WebView2、带超时并发停服，并为软件内更新退出加入兜底保护。
+
 ### v3.1.0 — 极速冷启动、阅读优先界面与收藏整理闭环
 
 - ⚡ **启动提速**：Monaco（3.3 MB）、xterm 终端与低频弹窗全面按需懒加载，剔除 60+ 无用语言包，首屏 JS 体积骤降；WPF/WebView2 Runtime、双 Kestrel Slim 主机与 Vault 元数据缓存三路并行启动，`/internal/bootstrap` 零 Git 阻塞，会话恢复按需水合非活跃标签。
