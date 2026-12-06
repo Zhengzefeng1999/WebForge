@@ -24,6 +24,9 @@ public class AppSettings
     public bool EditorWordWrap { get; set; } = true;
     public bool EditorMinimap { get; set; } = true;
     public string PreviewViewport { get; set; } = "desktop"; // desktop | tablet | mobile
+    public double SplitRatio { get; set; } = 0.5;
+    public string SidebarSort { get; set; } = "name"; // name | modified
+    public int PreviewZoom { get; set; } = 100; // 50..200
 }
 
 public static class AppSettingsStore

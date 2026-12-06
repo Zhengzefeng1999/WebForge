@@ -15,6 +15,7 @@ public partial class MainWindow : Window
 {
     private readonly AppStateManager _state;
     private readonly LocalBackendServer _server;
+    private readonly Task<CoreWebView2Environment> _webViewEnvTask;
     private bool _restoreMaximized;
     private bool _forceClose;
     private bool _webViewInitialized;
@@ -27,6 +28,10 @@ public partial class MainWindow : Window
         _state = new AppStateManager();
         _server = new LocalBackendServer(_state);
         _updateReadySession = updateReadySession;
+        // 立即并行预热 WebView2 Runtime，避免在 OnLoaded 串行等待后端与 Vault 扫描
+        _webViewEnvTask = CoreWebView2Environment.CreateAsync(
+            null,
+            Path.Combine(AppSettingsStore.DataDir, "WebView2App"));
 
         _state.PickVaultFolderHandler = PickVaultFolderAsync;
         _state.PickHtmlFilesHandler = PickHtmlFilesAsync;
@@ -183,11 +188,11 @@ public partial class MainWindow : Window
 
     private static string ThemeBackgroundHex(string themeId) => themeId switch
     {
-        "forest-dark" => "#161916",
-        "ocean-dark" => "#13191d",
+        "forest-dark" => "#151915",
+        "ocean-dark" => "#13191e",
         "sunset-dark" => "#1b1715",
-        "morandi-beige" => "#f4f1ec",
-        "morandi-sage" => "#eff2ec",
+        "morandi-beige" => "#f6f3ee",
+        "morandi-sage" => "#f1f4ee",
         "morandi-charcoal" => "#1f1d1a",
         "morandi-slate" => "#1c2024",
         _ => "#161722",
@@ -201,9 +206,11 @@ public partial class MainWindow : Window
 
         try
         {
-            _state.RestoreLastVaultIfAvailable();
-            await _server.StartAsync();
-            await InitializeWebViewAsync();
+            // 三路并行启动：后台恢复 Vault + 双 Kestrel 并发启动 + WebView2 Runtime 预热
+            var vaultTask = Task.Run(() => _state.RestoreLastVaultIfAvailable());
+            var serverTask = _server.StartAsync();
+            await Task.WhenAll(vaultTask, serverTask, _webViewEnvTask);
+            await InitializeWebViewAsync(await _webViewEnvTask);
         }
         catch (Exception ex)
         {
@@ -216,10 +223,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task InitializeWebViewAsync()
+    private async Task InitializeWebViewAsync(CoreWebView2Environment env)
     {
-        var userDataDir = Path.Combine(AppSettingsStore.DataDir, "WebView2App");
-        var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);
         await AppWebView.EnsureCoreWebView2Async(env);
 
         var core = AppWebView.CoreWebView2;

@@ -18,7 +18,7 @@ import {
   ArrowUpFromLine,
   AlertTriangle,
   FolderRoot,
-  RefreshCw,
+  Settings,
 } from 'lucide-react';
 import { THEMES, type ThemeDefinition } from '../themes';
 import type { GitOverview, VaultSnapshot } from '../types';
@@ -43,7 +43,7 @@ interface TitleBarProps {
   onOpenGitModal: (tab: 'changes' | 'history' | 'config') => void;
   onGitPull: () => void;
   onGitPush: () => void;
-  onCheckUpdates: () => void;
+  onOpenSettings: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -65,7 +65,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenGitModal,
   onGitPull,
   onGitPush,
-  onCheckUpdates,
+  onOpenSettings,
 }) => {
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -80,8 +80,19 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         setGitMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setVaultMenuOpen(false);
+        setThemeMenuOpen(false);
+        setGitMenuOpen(false);
+      }
+    };
     window.addEventListener('mousedown', onDocClick);
-    return () => window.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   const handleTitleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -160,7 +171,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
           {vaultMenuOpen && (
             <div
-              className="wf-animate-pop absolute top-full left-0 mt-1.5 w-72 overflow-hidden rounded-xl border p-1.5 shadow-2xl"
+              className="wf-animate-pop wf-popover-shadow absolute top-full left-0 mt-1.5 w-76 overflow-hidden rounded-xl border p-1.5"
               style={{
                 backgroundColor: 'var(--wf-surface)',
                 borderColor: 'var(--wf-border-strong)',
@@ -172,11 +183,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   setVaultMenuOpen(false);
                   onPickVault();
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--wf-hover)]"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
               >
                 <FolderOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--wf-accent)' }} />
                 <span className="flex-1 font-medium">打开其他本地文件夹…</span>
-                <kbd className="text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>Ctrl+O</kbd>
+                <kbd className="rounded px-1.5 py-0.5 text-[11px]" style={{ backgroundColor: 'var(--wf-bg)', color: 'var(--wf-text-muted)' }}>Ctrl+O</kbd>
               </button>
 
               {vault.isOpen && (
@@ -197,8 +208,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {recentVaults.length > 0 && (
                 <>
                   <div className="my-1.5 border-t" style={{ borderColor: 'var(--wf-border)' }} />
-                  <div className="px-2.5 py-1 text-[12px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
-                    最近打开的 Vault
+                  <div className="px-2.5 py-1 text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
+                    最近打开的收藏库
                   </div>
                   <div className="max-h-48 overflow-y-auto">
                     {recentVaults.map((vp) => {
@@ -218,7 +229,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                             <div className="truncate text-[12px] font-medium" style={{ color: active ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
                               {shortName}
                             </div>
-                            <div className="truncate text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
+                            <div className="truncate text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
                               {vp}
                             </div>
                           </div>
@@ -417,7 +428,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
           {themeMenuOpen && (
             <div
-              className="wf-animate-pop absolute top-full right-0 mt-1.5 w-64 overflow-hidden rounded-xl border p-2 shadow-2xl"
+              className="wf-animate-pop wf-popover-shadow absolute top-full right-0 mt-1.5 w-64 overflow-hidden rounded-xl border p-2"
               style={{
                 backgroundColor: 'var(--wf-surface)',
                 borderColor: 'var(--wf-border-strong)',
@@ -445,7 +456,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                           <span
                             key={i}
                             className="h-3.5 w-3.5 rounded-full border"
-                            style={{ backgroundColor: hex, borderColor: 'rgba(255,255,255,0.22)' }}
+                            style={{ backgroundColor: hex, borderColor: 'var(--wf-border-strong)' }}
                           />
                         ))}
                       </div>
@@ -453,7 +464,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                         <div className="text-[12px] font-medium" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
                           {t.name}
                         </div>
-                        <div className="text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
+                        <div className="text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
                           {t.subtitle}
                         </div>
                       </div>
@@ -471,6 +482,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           onClick={onToggleTerminal}
           title="切换集成终端 (Ctrl+`)"
+          aria-label="切换集成终端"
           className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
           style={{
             color: terminalOpen ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
@@ -480,11 +492,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <Terminal className="h-4 w-4" />
         </button>
 
-        <button type="button" onClick={onCheckUpdates} title="检查 WebForge 更新"
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium hover:bg-[var(--wf-hover)]"
-          style={{ color: 'var(--wf-text-dim)' }}>
-          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-          检查更新
+        {/* 设置与快捷键 */}
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="偏好设置与快捷键 (Ctrl+,)"
+          aria-label="偏好设置与快捷键"
+          className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+          style={{ color: 'var(--wf-text-dim)' }}
+        >
+          <Settings className="h-4 w-4" />
         </button>
 
         {/* 分隔竖线 */}

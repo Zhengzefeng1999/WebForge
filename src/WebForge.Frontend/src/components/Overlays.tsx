@@ -35,6 +35,7 @@ export interface PaletteCommand {
 interface CommandPaletteProps {
   open: boolean;
   files: VaultFileInfo[];
+  recentFiles?: string[];
   actions: PaletteCommand[];
   onOpenFile: (path: string) => void;
   onSearchContent?: (query: string) => void;
@@ -45,6 +46,7 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   files,
+  recentFiles = [],
   actions,
   onOpenFile,
   onSearchContent,
@@ -54,6 +56,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -66,42 +69,48 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const items = useMemo<PaletteCommand[]>(() => {
     const q = query.trim().toLowerCase();
     const isCommandMode = q.startsWith('>');
-    const term = isCommandMode ? q.slice(1).trim() : q;
+    const rawTerm = isCommandMode ? q.slice(1).trim() : q;
+    const tokens = rawTerm ? rawTerm.split(/\s+/).filter(Boolean) : [];
+    const matchAll = (haystack: string) => tokens.every((tk) => haystack.includes(tk));
+
+    const recentRank = new Map<string, number>();
+    recentFiles.forEach((p, idx) => recentRank.set(p, idx));
 
     const fileCmds: PaletteCommand[] = isCommandMode
       ? []
       : files
-          .filter(
-            (f) =>
-              !term ||
-              (f.title || '').toLowerCase().includes(term) ||
-              f.fileName.toLowerCase().includes(term) ||
-              f.relativePath.toLowerCase().includes(term) ||
-              f.tags.some((t) => t.toLowerCase().includes(term))
-          )
+          .filter((f) => {
+            if (tokens.length === 0) return true;
+            const hay = `${f.title || ''} ${f.fileName} ${f.relativePath} ${f.tags.join(' ')}`.toLowerCase();
+            return matchAll(hay);
+          })
+          .sort((a, b) => {
+            const ra = recentRank.has(a.relativePath) ? recentRank.get(a.relativePath)! : 9999;
+            const rb = recentRank.has(b.relativePath) ? recentRank.get(b.relativePath)! : 9999;
+            if (ra !== rb) return ra - rb;
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            return (b.lastModified || '').localeCompare(a.lastModified || '');
+          })
           .slice(0, 18)
           .map((f) => ({
             id: `file:${f.relativePath}`,
             label: f.title || f.fileName,
-            subtitle: f.relativePath,
+            subtitle: f.tags.length > 0 ? `${f.relativePath} · #${f.tags.slice(0, 3).join(' #')}` : f.relativePath,
             category: 'file',
             run: () => onOpenFile(f.relativePath),
           }));
 
-    const actionCmds = actions.filter(
-      (a) =>
-        !term ||
-        a.label.toLowerCase().includes(term) ||
-        (a.subtitle || '').toLowerCase().includes(term)
-    );
+    const actionCmds = actions.filter((a) => {
+      if (tokens.length === 0) return true;
+      const hay = `${a.label} ${a.subtitle || ''} ${a.shortcut || ''}`.toLowerCase();
+      return matchAll(hay);
+    });
 
-    const themeCmds: PaletteCommand[] = term
-      ? THEMES.filter(
-          (t) =>
-            t.name.toLowerCase().includes(term) ||
-            t.subtitle.toLowerCase().includes(term) ||
-            '主题 theme'.includes(term)
-        ).map((t) => ({
+    const themeCmds: PaletteCommand[] = tokens.length > 0
+      ? THEMES.filter((t) => {
+          const hay = `${t.name} ${t.subtitle} 主题 theme 配色`.toLowerCase();
+          return matchAll(hay);
+        }).map((t) => ({
           id: `theme:${t.id}`,
           label: `切换主题：${t.name}`,
           subtitle: t.subtitle,
@@ -110,12 +119,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         }))
       : [];
 
-    return [...fileCmds, ...actionCmds, ...themeCmds].slice(0, 28);
-  }, [query, files, actions, onOpenFile, onSelectTheme]);
+    return [...fileCmds, ...actionCmds, ...themeCmds].slice(0, 30);
+  }, [query, files, recentFiles, actions, onOpenFile, onSelectTheme]);
 
   useEffect(() => {
     setSelectedIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-palette-idx="${selectedIdx}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIdx, open]);
 
   if (!open) return null;
 
@@ -178,7 +193,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </kbd>
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-1.5">
+        <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-10 text-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
               <p>没有找到匹配的页面或命令</p>
@@ -199,6 +214,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               return (
                 <button
                   key={item.id}
+                  data-palette-idx={idx}
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={() => execute(item)}
@@ -225,7 +241,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   </div>
                   {item.shortcut && (
                     <kbd
-                      className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px]"
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[11px]"
                       style={{ backgroundColor: 'var(--wf-bg)', color: 'var(--wf-text-dim)' }}
                     >
                       {item.shortcut}
@@ -276,6 +292,15 @@ export const NewFileModal: React.FC<NewFileModalProps> = ({
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open, defaultFolder, templates]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -415,6 +440,15 @@ export const NewFolderModal: React.FC<NewFolderModalProps> = ({
     }
   }, [open, defaultParent]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -531,6 +565,15 @@ export const ScrapeModal: React.FC<ScrapeModalProps> = ({
       requestRef.current = null;
     };
   }, [open, defaultFolder]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 
@@ -679,6 +722,15 @@ export const ConfirmModal: React.FC<{
   state: ConfirmDialogState | null;
   onClose: () => void;
 }> = ({ state, onClose }) => {
+  useEffect(() => {
+    if (!state) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [state, onClose]);
+
   if (!state) return null;
 
   return (

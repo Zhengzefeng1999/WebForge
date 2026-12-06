@@ -80,11 +80,13 @@ public sealed class LocalBackendServer : IDisposable
         PreviewPort = FindAvailablePort(DefaultPreviewPort);
         if (PreviewPort == ApiPort) PreviewPort = FindAvailablePort(ApiPort + 1);
 
-        _apiApp = BuildApiApp(ApiPort);
-        _previewApp = BuildPreviewApp(PreviewPort);
+        var apiTask = Task.Run(() => BuildApiApp(ApiPort));
+        var previewTask = Task.Run(() => BuildPreviewApp(PreviewPort));
+        await Task.WhenAll(apiTask, previewTask);
+        _apiApp = await apiTask;
+        _previewApp = await previewTask;
 
-        await _apiApp.StartAsync(_cts.Token);
-        await _previewApp.StartAsync(_cts.Token);
+        await Task.WhenAll(_apiApp.StartAsync(_cts.Token), _previewApp.StartAsync(_cts.Token));
     }
 
     // ═══════════════════════════════════════════════
@@ -93,7 +95,7 @@ public sealed class LocalBackendServer : IDisposable
 
     private WebApplication BuildApiApp(int port)
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.Limits.MaxRequestBodySize = 150 * 1024 * 1024; // 支持超大内联图片 HTML 保存 (150MB)
@@ -322,7 +324,7 @@ public sealed class LocalBackendServer : IDisposable
             }, JsonOpts);
         }
 
-        // Bootstrap
+        // Bootstrap（零 Git 阻塞：首帧秒回，前端异步补拉 gitOverview）
         app.MapGet("/internal/bootstrap", (HttpContext ctx) =>
         {
             if (!Auth(ctx)) return Deny();
@@ -333,7 +335,7 @@ public sealed class LocalBackendServer : IDisposable
                 previewBaseUrl = PreviewBaseUrl,
                 settings = _state.Settings,
                 vault = _state.BuildVaultSnapshot(),
-                git = _state.Git?.GetOverview(),
+                git = (object?)null,
             }, JsonOpts);
         });
 
@@ -1003,6 +1005,9 @@ public sealed class LocalBackendServer : IDisposable
                 if (req.EditorWordWrap.HasValue) s.EditorWordWrap = req.EditorWordWrap.Value;
                 if (req.EditorMinimap.HasValue) s.EditorMinimap = req.EditorMinimap.Value;
                 if (req.PreviewViewport != null) s.PreviewViewport = req.PreviewViewport;
+                if (req.SplitRatio.HasValue) s.SplitRatio = Math.Clamp(req.SplitRatio.Value, 0.2, 0.8);
+                if (req.SidebarSort is "name" or "modified") s.SidebarSort = req.SidebarSort;
+                if (req.PreviewZoom.HasValue) s.PreviewZoom = Math.Clamp(req.PreviewZoom.Value, 50, 200);
             });
             return Results.Json(updated, JsonOpts);
         });
@@ -1128,7 +1133,7 @@ public sealed class LocalBackendServer : IDisposable
 
     private WebApplication BuildPreviewApp(int port)
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, port));
         builder.Logging.ClearProviders();
 
@@ -1193,17 +1198,126 @@ public sealed class LocalBackendServer : IDisposable
 (function(){
   var wfPath = {{pathJson}};
   var scrollKey = 'wf_scroll_' + wfPath;
+  var userScrolled = false;
+  var restoredScroll = false;
   function saveScroll(){
     try { sessionStorage.setItem(scrollKey, String(window.scrollY || document.documentElement.scrollTop || 0)); } catch(e){}
   }
+  window.addEventListener('wheel', function(){ userScrolled = true; }, { passive: true });
+  window.addEventListener('touchstart', function(){ userScrolled = true; }, { passive: true });
   window.addEventListener('scroll', saveScroll, { passive: true });
-  window.addEventListener('DOMContentLoaded', function(){
-    if (window.location.hash) return;
+  function tryRestoreScroll(){
+    if (userScrolled || window.location.hash) return;
     try {
       var saved = parseFloat(sessionStorage.getItem(scrollKey) || '0');
-      if (saved > 0) requestAnimationFrame(function(){ window.scrollTo(0, saved); });
+      if (saved > 0) {
+        restoredScroll = true;
+        window.scrollTo(0, saved);
+      }
     } catch(e){}
+  }
+  window.addEventListener('DOMContentLoaded', function(){
+    requestAnimationFrame(tryRestoreScroll);
   });
+  window.addEventListener('load', function(){
+    if (!userScrolled && !restoredScroll) tryRestoreScroll();
+    else if (!userScrolled) setTimeout(tryRestoreScroll, 60);
+    window.parent.postMessage({ type: 'wf-preview:ready', path: wfPath }, '*');
+  });
+
+  // ── 页内查找与高亮 (Ctrl+F & 全文搜索跳转) ──
+  var findMarks = [];
+  var findIdx = -1;
+  var findStyleEl = null;
+  function ensureFindStyle(){
+    if (findStyleEl) return;
+    findStyleEl = document.createElement('style');
+    findStyleEl.setAttribute('data-wf-find-style', '1');
+    findStyleEl.textContent = 'mark[data-wf-find="1"]{background:#f5d061!important;color:#111!important;border-radius:2px;padding:0 1px;box-shadow:0 0 0 1px rgba(0,0,0,0.08);}mark[data-wf-find="1"][data-wf-find-active="1"]{background:#ff8c38!important;color:#111!important;box-shadow:0 0 0 2px rgba(255,140,56,0.45);}';
+    (document.head || document.documentElement).appendChild(findStyleEl);
+  }
+  function clearFind(){
+    for (var i = 0; i < findMarks.length; i++) {
+      var m = findMarks[i];
+      if (!m || !m.parentNode) continue;
+      var parent = m.parentNode;
+      parent.replaceChild(document.createTextNode(m.textContent || ''), m);
+      parent.normalize();
+    }
+    findMarks = [];
+    findIdx = -1;
+  }
+  function focusFind(nextIdx){
+    if (!findMarks.length) {
+      window.parent.postMessage({ type: 'wf-preview:find-result', total: 0, current: 0 }, '*');
+      return;
+    }
+    if (findIdx >= 0 && findMarks[findIdx]) findMarks[findIdx].removeAttribute('data-wf-find-active');
+    findIdx = ((nextIdx % findMarks.length) + findMarks.length) % findMarks.length;
+    var active = findMarks[findIdx];
+    active.setAttribute('data-wf-find-active', '1');
+    try { active.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch(e){ active.scrollIntoView(); }
+    window.parent.postMessage({ type: 'wf-preview:find-result', total: findMarks.length, current: findIdx + 1 }, '*');
+  }
+  function runFind(query){
+    clearFind();
+    var q = (query || '').trim();
+    if (!q || !document.body) {
+      window.parent.postMessage({ type: 'wf-preview:find-result', total: 0, current: 0 }, '*');
+      return;
+    }
+    ensureFindStyle();
+    var qLower = q.toLowerCase();
+    var skipTags = { SCRIPT:1, STYLE:1, NOSCRIPT:1, TEXTAREA:1, INPUT:1, SELECT:1, SVG:1 };
+    var nodes = [];
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node){
+        var p = node.parentNode;
+        if (!p || skipTags[p.nodeName]) return NodeFilter.FILTER_REJECT;
+        if (!node.nodeValue || node.nodeValue.toLowerCase().indexOf(qLower) < 0) return NodeFilter.FILTER_SKIP;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var cur;
+    while ((cur = walker.nextNode())) {
+      nodes.push(cur);
+      if (nodes.length > 600) break;
+    }
+    for (var i = 0; i < nodes.length && findMarks.length < 400; i++) {
+      var textNode = nodes[i];
+      var text = textNode.nodeValue || '';
+      var lower = text.toLowerCase();
+      var start = 0;
+      var pos = lower.indexOf(qLower, start);
+      if (pos < 0) continue;
+      var frag = document.createDocumentFragment();
+      while (pos >= 0 && findMarks.length < 400) {
+        if (pos > start) frag.appendChild(document.createTextNode(text.slice(start, pos)));
+        var mark = document.createElement('mark');
+        mark.setAttribute('data-wf-find', '1');
+        mark.textContent = text.slice(pos, pos + q.length);
+        frag.appendChild(mark);
+        findMarks.push(mark);
+        start = pos + q.length;
+        pos = lower.indexOf(qLower, start);
+      }
+      if (start < text.length) frag.appendChild(document.createTextNode(text.slice(start)));
+      if (textNode.parentNode) textNode.parentNode.replaceChild(frag, textNode);
+    }
+    focusFind(0);
+  }
+  window.addEventListener('message', function(e){
+    if (e.source !== window.parent || !e.data || typeof e.data !== 'object') return;
+    var d = e.data;
+    if (d.type === 'wf-preview:find') runFind(d.query || '');
+    else if (d.type === 'wf-preview:find-step') focusFind(findIdx + (d.delta || 1));
+    else if (d.type === 'wf-preview:find-clear') { clearFind(); window.parent.postMessage({ type: 'wf-preview:find-result', total: 0, current: 0 }, '*'); }
+    else if (d.type === 'wf-preview:zoom') {
+      var z = Math.max(50, Math.min(200, Number(d.zoom) || 100));
+      document.documentElement.style.zoom = z === 100 ? '' : String(z / 100);
+    }
+  });
+
   document.addEventListener('click', function(e){
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -1252,7 +1366,7 @@ public sealed class LocalBackendServer : IDisposable
     if (e.shiftKey) parts.push('shift');
     parts.push((e.key || '').toLowerCase());
     var combo = parts.join('+');
-    var forward = ['f5','ctrl+s','ctrl+k','ctrl+p','ctrl+o','ctrl+n','ctrl+w','ctrl+b','ctrl+`','ctrl+1','ctrl+2','ctrl+3','ctrl+shift+p','ctrl+shift+l','ctrl+shift+c','ctrl+shift+h','ctrl+shift+b','ctrl+shift+f'];
+    var forward = ['f5','escape','ctrl+f','ctrl+s','ctrl+k','ctrl+p','ctrl+o','ctrl+n','ctrl+w','ctrl+b','ctrl+`','ctrl+1','ctrl+2','ctrl+3','ctrl+tab','ctrl+shift+tab','ctrl+shift+t','ctrl+=','ctrl++','ctrl+-','ctrl+0','ctrl+,','ctrl+/','ctrl+shift+p','ctrl+shift+l','ctrl+shift+c','ctrl+shift+h','ctrl+shift+b','ctrl+shift+f'];
     if (forward.indexOf(combo) >= 0) {
       e.preventDefault();
       e.stopPropagation();
@@ -1480,4 +1594,7 @@ public record SettingsPatchRequest(
     int? EditorFontSize,
     bool? EditorWordWrap,
     bool? EditorMinimap,
-    string? PreviewViewport);
+    string? PreviewViewport,
+    double? SplitRatio = null,
+    string? SidebarSort = null,
+    int? PreviewZoom = null);

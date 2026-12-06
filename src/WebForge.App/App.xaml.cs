@@ -50,7 +50,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        UpdateInstaller.CleanOldSessions();
+        _ = Task.Run(UpdateInstaller.CleanOldSessions);
         var readySession = e.Args is [UpdateInstaller.StartupArgument, var id] ? id : null;
         try
         {

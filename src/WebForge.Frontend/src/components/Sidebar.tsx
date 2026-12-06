@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownAZ,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Clock,
   Copy,
+  Crosshair,
   Ellipsis,
   ExternalLink,
   FileCode2,
@@ -32,6 +37,7 @@ interface SidebarProps {
   vault: VaultSnapshot;
   width: number;
   activeTab: SidebarTab;
+  sortBy: 'name' | 'modified';
   activeFilePath: string | null;
   selectedNodePath: string | null;
   selectedTag: string | null;
@@ -39,8 +45,9 @@ interface SidebarProps {
   contentRevision: number;
   searchTextRequest?: { query: string };
   onTabChange: (tab: SidebarTab) => void;
+  onSortChange: (sort: 'name' | 'modified') => void;
   onSelectNode: (node: VaultTreeNode) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, highlightQuery?: string) => void;
   onCreateFile: (folder: string) => void;
   onCreateFolder: (parentFolder: string) => void;
   onOpenScrape: (folder: string) => void;
@@ -59,6 +66,7 @@ interface SidebarProps {
   onPickVault: () => void;
   renamingPath: string | null;
   onSetRenamingPath: (path: string | null) => void;
+  onActiveFolderChange?: (folder: string) => void;
 }
 
 type SearchOutcome = { key: string } & (
@@ -76,6 +84,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   vault,
   width,
   activeTab,
+  sortBy,
   activeFilePath,
   selectedNodePath,
   selectedTag,
@@ -83,6 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   contentRevision,
   searchTextRequest,
   onTabChange,
+  onSortChange,
   onSelectNode,
   onOpenFile,
   onCreateFile,
@@ -103,9 +113,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPickVault,
   renamingPath,
   onSetRenamingPath,
+  onActiveFolderChange,
 }) => {
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
+  const expandedStorageKey = vault.vaultPath ? `wf_expanded_dirs:${vault.vaultPath.toLowerCase()}` : null;
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [treeFilter, setTreeFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [draggingNodePath, setDraggingNodePath] = useState<string | null>(null);
@@ -136,12 +149,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (searchTextRequest) setSearchQuery(searchTextRequest.query);
   }, [searchTextRequest]);
 
+  // 按 Vault 恢复已展开的目录状态
+  useEffect(() => {
+    if (!expandedStorageKey) {
+      setExpandedDirs(new Set());
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(expandedStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setExpandedDirs(new Set(parsed.filter((p): p is string => typeof p === 'string')));
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setExpandedDirs(new Set());
+  }, [expandedStorageKey]);
+
+  const updateExpandedDirs = (updater: (prev: Set<string>) => Set<string>) => {
+    setExpandedDirs((prev) => {
+      const next = updater(prev);
+      if (expandedStorageKey) {
+        try {
+          localStorage.setItem(expandedStorageKey, JSON.stringify([...next]));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
+
   // 自动展开当前打开文件的祖先目录
   useEffect(() => {
     if (!activeFilePath) return;
     const parts = activeFilePath.split('/');
     if (parts.length <= 1) return;
-    setExpandedDirs((prev) => {
+    updateExpandedDirs((prev) => {
       const next = new Set(prev);
       let acc = '';
       for (let i = 0; i < parts.length - 1; i++) {
@@ -210,18 +258,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [activeTab, searchKey, searchScope, searchTerm, vault.isOpen]);
 
-  // 前端即时过滤树（支持文件名、标题、标签筛选，自动剪枝空目录）
+  // 前端即时过滤与排序树（支持文件名、标题、标签筛选，按名称或最近修改排序，自动剪枝空目录）
   const filteredTree = useMemo(() => {
     const q = treeFilter.trim().toLowerCase();
     const tag = selectedTag?.toLowerCase() || '';
-    if (!q && !tag) return vault.tree;
+
+    const sortNodes = (nodes: VaultTreeNode[]): VaultTreeNode[] => {
+      const copy = [...nodes];
+      copy.sort((a, b) => {
+        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+        if (!a.isDirectory && a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        if (sortBy === 'modified' && !a.isDirectory) {
+          const cmp = (b.lastModified || '').localeCompare(a.lastModified || '');
+          if (cmp !== 0) return cmp;
+        }
+        return a.name.localeCompare(b.name, 'zh-CN');
+      });
+      return copy;
+    };
 
     const filterNodes = (nodes: VaultTreeNode[]): VaultTreeNode[] => {
       const out: VaultTreeNode[] = [];
       for (const n of nodes) {
         if (n.isDirectory) {
           const children = filterNodes(n.children);
-          if (children.length > 0 || (!tag && n.name.toLowerCase().includes(q))) {
+          if ((!q && !tag) || children.length > 0 || (!tag && n.name.toLowerCase().includes(q))) {
             out.push({ ...n, children });
           }
         } else {
@@ -235,10 +296,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           if (matchTag && matchQ) out.push(n);
         }
       }
-      return out;
+      return sortNodes(out);
     };
     return filterNodes(vault.tree);
-  }, [vault.tree, treeFilter, selectedTag]);
+  }, [vault.tree, treeFilter, selectedTag, sortBy]);
 
   const forceExpand = Boolean(treeFilter.trim() || selectedTag);
   const visiblePaths = useMemo(() => {
@@ -273,12 +334,61 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return idx > 0 ? found.relativePath.slice(0, idx) : '';
   }, [selectedNodePath, vault.tree]);
 
+  useEffect(() => {
+    onActiveFolderChange?.(activeFolderForNew);
+  }, [activeFolderForNew, onActiveFolderChange]);
+
   const toggleDir = (relPath: string) => {
-    setExpandedDirs((prev) => {
+    updateExpandedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(relPath)) next.delete(relPath);
       else next.add(relPath);
       return next;
+    });
+  };
+
+  const allDirPaths = useMemo(() => {
+    const dirs: string[] = [];
+    const walk = (nodes: VaultTreeNode[]) => {
+      for (const n of nodes) {
+        if (n.isDirectory) {
+          dirs.push(n.relativePath);
+          walk(n.children);
+        }
+      }
+    };
+    walk(vault.tree);
+    return dirs;
+  }, [vault.tree]);
+
+  const allExpanded = allDirPaths.length > 0 && allDirPaths.every((d) => expandedDirs.has(d));
+
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      updateExpandedDirs(() => new Set());
+    } else {
+      updateExpandedDirs(() => new Set(allDirPaths));
+    }
+  };
+
+  const locateActiveFile = () => {
+    if (!activeFilePath) return;
+    const parts = activeFilePath.split('/');
+    if (parts.length > 1) {
+      updateExpandedDirs((prev) => {
+        const next = new Set(prev);
+        let acc = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          acc = acc ? `${acc}/${parts[i]}` : parts[i];
+          next.add(acc);
+        }
+        return next;
+      });
+    }
+    requestAnimationFrame(() => {
+      const rows = treeRef.current?.querySelectorAll<HTMLElement>('[data-tree-path]');
+      const row = rows ? Array.from(rows).find((r) => r.dataset.treePath === activeFilePath) : undefined;
+      row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
   };
 
@@ -546,9 +656,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
 
-            {/* 置顶标记 */}
-            {node.isPinned && !isRenaming && (
-              <Pin className="h-3 w-3 shrink-0 rotate-45" style={{ color: 'var(--wf-warning)' }} />
+            {/* 置顶标记 + 悬停快捷整理按钮 */}
+            {!isRenaming && (
+              <div className="flex shrink-0 items-center gap-0.5">
+                {!node.isDirectory && (
+                  <div className="hidden items-center gap-0.5 group-hover:flex">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTogglePin(node.relativePath);
+                      }}
+                      title={node.isPinned ? '取消置顶' : '置顶收藏'}
+                      className="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--wf-surface-2)]"
+                      style={{ color: node.isPinned ? 'var(--wf-warning)' : 'var(--wf-text-muted)' }}
+                    >
+                      <Pin className="h-3 w-3 rotate-45" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenMetadata(node.relativePath);
+                      }}
+                      title="整理属性与标签"
+                      className="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--wf-surface-2)]"
+                      style={{ color: 'var(--wf-text-muted)' }}
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                {node.isDirectory && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenScrape(node.relativePath);
+                    }}
+                    title={`抓取网页到 ${node.name}`}
+                    className="hidden h-5 w-5 items-center justify-center rounded hover:bg-[var(--wf-surface-2)] group-hover:flex"
+                    style={{ color: 'var(--wf-text-muted)' }}
+                  >
+                    <Globe className="h-3 w-3" />
+                  </button>
+                )}
+                {node.isPinned && (
+                  <Pin className="h-3 w-3 shrink-0 rotate-45 group-hover:hidden" style={{ color: 'var(--wf-warning)' }} />
+                )}
+              </div>
             )}
           </div>
 
@@ -612,23 +768,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex shrink-0 items-center gap-1 px-2 pt-2">
               <button
                 type="button"
-                onClick={() => onCreateFile(activeFolderForNew)}
-                title="新建 HTML 页面 (Ctrl+N)"
-                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-semibold hover:opacity-90"
-                style={{ backgroundColor: 'var(--wf-accent-soft)', borderColor: 'var(--wf-border-strong)', color: 'var(--wf-accent)' }}
-              >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                新建
-              </button>
-              <button
-                type="button"
                 onClick={() => onOpenScrape(activeFolderForNew)}
-                title="从 URL 抓取网页"
-                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-medium hover:bg-[var(--wf-hover)]"
-                style={{ borderColor: 'var(--wf-border-strong)', color: 'var(--wf-text-dim)' }}
+                title={activeFolderForNew ? `抓取网页到 ${activeFolderForNew}` : '从 URL 抓取网页'}
+                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-semibold hover:opacity-90"
+                style={{ backgroundColor: 'var(--wf-accent-soft)', borderColor: 'color-mix(in srgb, var(--wf-accent) 32%, transparent)', color: 'var(--wf-accent)' }}
               >
                 <Globe className="h-3.5 w-3.5" />
                 抓取网页
+              </button>
+              <button
+                type="button"
+                onClick={() => onImport(activeFolderForNew)}
+                title={activeFolderForNew ? `导入 HTML 到 ${activeFolderForNew}` : '导入本地 HTML 文件'}
+                className="flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border px-1.5 text-[12px] font-medium hover:bg-[var(--wf-hover)]"
+                style={{ borderColor: 'var(--wf-border-strong)', color: 'var(--wf-text-dim)' }}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                导入
               </button>
               <details
                 className="relative shrink-0"
@@ -653,12 +809,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Ellipsis className="h-4 w-4" />
                 </summary>
                 <div
-                  className="absolute top-full right-0 z-30 mt-1 w-40 rounded-lg border p-1 shadow-lg"
+                  className="wf-popover-shadow absolute top-full right-0 z-30 mt-1 w-44 rounded-xl border p-1"
                   style={{ borderColor: 'var(--wf-border-strong)', backgroundColor: 'var(--wf-surface)' }}
                 >
                   {[
-                    { icon: Upload, label: '导入 HTML', run: () => onImport(activeFolderForNew) },
                     { icon: FolderPlus, label: '新建文件夹', run: () => onCreateFolder(activeFolderForNew) },
+                    { icon: FilePlus2, label: '新建空白 HTML', run: () => onCreateFile(activeFolderForNew) },
                     { icon: RefreshCw, label: '刷新文件树', run: onRefresh },
                   ].map(({ icon: Icon, label, run }) => (
                     <button
@@ -672,9 +828,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }
                         run();
                       }}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] hover:bg-[var(--wf-hover)]"
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-[var(--wf-hover)]"
                     >
-                      <Icon className="h-4 w-4 shrink-0" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
                       {label}
                     </button>
                   ))}
@@ -762,6 +918,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </div>
             )}
+
+            {/* 排序与目录树快捷控制条 */}
+            <div className="flex items-center justify-between gap-1 px-0.5 pt-0.5 text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
+              <button
+                type="button"
+                onClick={() => onSortChange(sortBy === 'name' ? 'modified' : 'name')}
+                title={sortBy === 'name' ? '当前按名称排序，点击切换为按最近修改' : '当前按最近修改排序，点击切换为按名称'}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--wf-hover)] hover:text-[var(--wf-text)]"
+              >
+                {sortBy === 'name' ? <ArrowDownAZ className="h-3 w-3" /> : <Clock className="h-3 w-3" style={{ color: 'var(--wf-accent)' }} />}
+                <span>{sortBy === 'name' ? '按名称' : '按最近'}</span>
+              </button>
+              <div className="flex items-center gap-0.5">
+                {activeFilePath && (
+                  <button
+                    type="button"
+                    onClick={locateActiveFile}
+                    title="在文件树中定位当前页"
+                    aria-label="定位当前页"
+                    className="flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)] hover:text-[var(--wf-text)]"
+                  >
+                    <Crosshair className="h-3 w-3" />
+                  </button>
+                )}
+                {allDirPaths.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleExpandAll}
+                    title={allExpanded ? '折叠全部文件夹' : '展开全部文件夹'}
+                    aria-label={allExpanded ? '折叠全部文件夹' : '展开全部文件夹'}
+                    className="flex h-5 w-5 items-center justify-center rounded transition-colors hover:bg-[var(--wf-hover)] hover:text-[var(--wf-text)]"
+                  >
+                    {allExpanded ? <ChevronsDownUp className="h-3 w-3" /> : <ChevronsUpDown className="h-3 w-3" />}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* 根目录拖放区（仅在内部拖拽时出现） */}
@@ -907,7 +1100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       key={item.fileInfo.relativePath}
                       type="button"
-                      onClick={() => onOpenFile(item.fileInfo.relativePath)}
+                      onClick={() => onOpenFile(item.fileInfo.relativePath, searchTerm)}
                       className="w-full rounded-lg border p-2 text-left transition-colors hover:border-[var(--wf-accent)] hover:bg-[var(--wf-hover)]"
                       style={{
                         backgroundColor: 'var(--wf-bg)',
@@ -919,13 +1112,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {item.fileInfo.title || item.fileInfo.fileName}
                         </span>
                         <span
-                          className="shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-medium"
+                          className="shrink-0 rounded-full px-1.5 py-0.2 font-mono text-[10.5px] font-medium"
                           style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
                         >
                           {item.matchCount} 处
                         </span>
                       </div>
-                      <div className="mt-0.5 truncate text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
+                      <div className="mt-0.5 truncate font-mono text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
                         {item.fileInfo.relativePath}
                       </div>
                       {s && (
@@ -958,7 +1151,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : (
             <div className="space-y-1">
-              <div className="mb-2 flex items-center justify-between px-1">
+              {vault.tags.length > 6 && (
+                <div
+                  className="mb-2 flex h-[28px] items-center gap-1.5 rounded-lg border px-2 focus-within:border-[var(--wf-accent)]"
+                  style={{ backgroundColor: 'var(--wf-bg)', borderColor: 'var(--wf-border)' }}
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-text-muted)' }} />
+                  <input
+                    value={tagFilter}
+                    onChange={(e) => setTagFilter(e.target.value)}
+                    placeholder="筛选标签…"
+                    className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--wf-text-muted)]"
+                    style={{ color: 'var(--wf-text)' }}
+                  />
+                  {tagFilter && (
+                    <button type="button" onClick={() => setTagFilter('')} className="rounded p-0.5 hover:bg-[var(--wf-hover)]">
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="mb-1.5 flex items-center justify-between px-1">
                 <span className="text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
                   共 {vault.tags.length} 个标签（点击筛选）
                 </span>
@@ -973,36 +1186,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 )}
               </div>
-              {vault.tags.map((tag) => {
-                const active = selectedTag?.toLowerCase() === tag.name.toLowerCase();
-                return (
-                  <button
-                    key={tag.name}
-                    type="button"
-                    onClick={() => {
-                      const next = active ? null : tag.name;
-                      onSelectTag(next);
-                      if (next) onTabChange('files');
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--wf-hover)]"
-                    style={{
-                      backgroundColor: active ? 'var(--wf-accent-soft)' : 'transparent',
-                      color: active ? 'var(--wf-accent)' : 'var(--wf-text)',
-                    }}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
-                      <span className="truncate text-[12.5px] font-medium">#{tag.name}</span>
-                    </span>
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[12px]"
-                      style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
+              {vault.tags
+                .filter((t) => !tagFilter.trim() || t.name.toLowerCase().includes(tagFilter.trim().toLowerCase()))
+                .map((tag) => {
+                  const active = selectedTag?.toLowerCase() === tag.name.toLowerCase();
+                  return (
+                    <button
+                      key={tag.name}
+                      type="button"
+                      onClick={() => {
+                        const next = active ? null : tag.name;
+                        onSelectTag(next);
+                        if (next) onTabChange('files');
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{
+                        backgroundColor: active ? 'var(--wf-accent-soft)' : 'transparent',
+                        color: active ? 'var(--wf-accent)' : 'var(--wf-text)',
+                      }}
                     >
-                      {tag.fileCount}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: tag.color }} />
+                        <span className="truncate text-[12px] font-medium">#{tag.name}</span>
+                      </span>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 font-mono text-[11px]"
+                        style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
+                      >
+                        {tag.fileCount}
+                      </span>
+                    </button>
+                  );
+                })}
             </div>
           )}
         </div>

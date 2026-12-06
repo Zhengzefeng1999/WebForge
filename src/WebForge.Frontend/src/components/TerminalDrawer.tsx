@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import '@xterm/xterm/css/xterm.css';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -57,6 +58,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   const [pendingAction, setPendingAction] = useState<TerminalAction | null>(null);
   const [openingExternal, setOpeningExternal] = useState(false);
   const [externalError, setExternalError] = useState('');
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
+  const effectiveHeight = dragHeight ?? height;
 
   const selectedShell = launch?.shell ?? shell;
   const isLive = status.phase === 'starting' || status.phase === 'ready';
@@ -217,18 +220,21 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
     }
   };
 
-  // 高度拖拽调整
+  // 高度拖拽调整（拖拽期间仅更新本地态，松手时持久化，彻底避免每帧写配置掉帧）
   const startDrag = (e: React.MouseEvent) => {
     e.preventDefault();
     const startY = e.clientY;
-    const startH = height;
+    const startH = effectiveHeight;
+    let latestH = startH;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(150, Math.min(560, startH + (startY - ev.clientY)));
-      onResizeHeight(next);
+      latestH = Math.max(150, Math.min(560, startH + (startY - ev.clientY)));
+      setDragHeight(latestH);
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      setDragHeight(null);
+      if (latestH !== height) onResizeHeight(latestH);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -240,7 +246,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
       className="flex shrink-0 flex-col border-t"
       style={{
         display: visible ? undefined : 'none',
-        height,
+        height: effectiveHeight,
         backgroundColor: 'var(--wf-bg)',
         borderColor: 'var(--wf-border-strong)',
       }}
@@ -251,21 +257,22 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
         className="h-[4px] w-full cursor-row-resize transition-colors hover:bg-[var(--wf-accent)]"
       />
 
-      {/* 终端标题栏 */}
+      {/* 单层紧凑终端标题栏（合并状态与工作目录，节省 24px 垂直空间） */}
       <div
-        className="flex h-[32px] shrink-0 items-center justify-between border-b px-3"
+        className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b px-3"
         style={{
           backgroundColor: 'var(--wf-sidebar)',
           borderColor: 'var(--wf-border)',
         }}
       >
-        <div className="flex items-center gap-2">
-          <TerminalSquare className="h-3.5 w-3.5" style={{ color: 'var(--wf-accent)' }} />
-          <span className="text-[11.5px] font-semibold" style={{ color: 'var(--wf-text)' }}>
-            集成终端 (ConPTY)
+        <div className="flex min-w-0 items-center gap-2">
+          <TerminalSquare className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />
+          <span className="shrink-0 text-[12px] font-semibold" style={{ color: 'var(--wf-text)' }}>
+            终端
           </span>
           <span
-            className="h-1.5 w-1.5 rounded-full"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            title={status.message}
             style={{
               backgroundColor:
                 status.phase === 'ready'
@@ -278,7 +285,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             }}
           />
           <div
-            className="ml-1 flex items-center rounded-md p-0.5 text-[10.5px]"
+            className="ml-0.5 flex shrink-0 items-center rounded-md p-0.5 text-[11px]"
             style={{ backgroundColor: 'var(--wf-surface)' }}
           >
             {(['powershell', 'cmd'] as const).map((sh) => (
@@ -299,9 +306,14 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
               </button>
             ))}
           </div>
+          {status.cwd && (
+            <span className="truncate font-mono text-[11px]" style={{ color: 'var(--wf-text-muted)' }} title={status.cwd}>
+              {status.cwd}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => void openExternal()}
@@ -311,7 +323,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
             style={{ color: 'var(--wf-text-dim)' }}
           >
             <ExternalLink className="h-3 w-3" />
-            <span>{openingExternal ? '正在打开…' : '新开系统终端'}</span>
+            <span>{openingExternal ? '打开中…' : '系统终端'}</span>
           </button>
           <button
             type="button"
@@ -357,19 +369,16 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
         </div>
       </div>
 
-      <div className="flex min-h-6 shrink-0 items-center gap-2 border-b px-3 text-[11px]" style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text-dim)' }}>
-        <span role="status" className="shrink-0" style={{ color: status.phase === 'error' ? 'var(--wf-error)' : undefined }}>
-          {status.message}
-        </span>
-        {!!status.cwd && (
-          <span className="truncate" title={status.cwd}>启动目录 {status.cwd}</span>
-        )}
-        {differentVault && isLive && (
-          <span className="shrink-0" style={{ color: 'var(--wf-warning)' }}>当前会话仍在原目录</span>
-        )}
-      </div>
-      {externalError && (
-        <div role="alert" className="shrink-0 px-3 py-1 text-[11px]" style={{ color: 'var(--wf-error)' }}>{externalError}</div>
+      {/* 仅在异常、已退出或切换 Vault 后目录不一致时才显示轻提示条 */}
+      {(status.phase === 'error' || status.phase === 'closed' || (differentVault && isLive) || externalError) && (
+        <div
+          className="flex min-h-6 shrink-0 items-center justify-between gap-2 border-b px-3 py-0.5 text-[11px]"
+          style={{ borderColor: 'var(--wf-border)', color: 'var(--wf-text-dim)' }}
+        >
+          <span role="status" style={{ color: status.phase === 'error' || externalError ? 'var(--wf-error)' : 'var(--wf-warning)' }}>
+            {externalError || (differentVault && isLive ? '当前终端仍在原收藏库目录，可点击重启切换至新目录' : status.message)}
+          </span>
+        </div>
       )}
 
       {/* xterm 画布 */}

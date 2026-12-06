@@ -1,16 +1,23 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Code2,
   Columns2,
+  Copy,
   ExternalLink,
   Eye,
   FileCode2,
+  Globe,
   Info,
-  Save,
-  X,
+  Pin,
   Radio,
+  Save,
+  Search,
+  Upload,
+  Wand2,
+  X,
 } from 'lucide-react';
-import { api, ApiError, getBootConfig, postNative, setApiVaultId } from './api';
+import { api, ApiError, getBootConfig, postNative, postNativeDropFiles, setApiVaultId } from './api';
 import { applyThemeToDocument, getThemeById } from './themes';
 import type {
   AppSettings,
@@ -25,13 +32,26 @@ import type {
 } from './types';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
-import { MonacoCodeEditor } from './components/MonacoCodeEditor';
 import { PreviewPane } from './components/PreviewPane';
-import { TerminalDrawer } from './components/TerminalDrawer';
 import { MetadataDrawer } from './components/MetadataDrawer';
-import { GitModal } from './components/GitModal';
 import { WelcomeView } from './components/WelcomeView';
-import { UpdateDialog } from './components/UpdateDialog';
+
+// 启动零开销：Monaco (3.3MB)、xterm 终端与低频弹窗全部按需懒加载
+const MonacoCodeEditor = lazy(() =>
+  import('./components/MonacoCodeEditor').then((m) => ({ default: m.MonacoCodeEditor }))
+);
+const TerminalDrawer = lazy(() =>
+  import('./components/TerminalDrawer').then((m) => ({ default: m.TerminalDrawer }))
+);
+const GitModal = lazy(() =>
+  import('./components/GitModal').then((m) => ({ default: m.GitModal }))
+);
+const UpdateDialog = lazy(() =>
+  import('./components/UpdateDialog').then((m) => ({ default: m.UpdateDialog }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import {
   CommandPalette,
   ConfirmModal,
@@ -75,7 +95,31 @@ const DEFAULT_SETTINGS: AppSettings = {
   editorWordWrap: true,
   editorMinimap: true,
   previewViewport: 'desktop',
+  splitRatio: 0.5,
+  sidebarSort: 'name',
+  previewZoom: 100,
 };
+
+function getSessionKey(vaultPath?: string | null) {
+  return vaultPath ? `wf_workspace_session:${vaultPath.toLowerCase()}` : null;
+}
+
+function loadSavedSession(vaultPath?: string | null): { tabs: string[]; active: string | null } | null {
+  const key = getSessionKey(vaultPath);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tabs?: unknown; active?: unknown };
+    if (!Array.isArray(parsed.tabs)) return null;
+    return {
+      tabs: parsed.tabs.filter((p): p is string => typeof p === 'string').slice(0, 12),
+      active: typeof parsed.active === 'string' ? parsed.active : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const WEBFORGE_METADATA = /^[\uFEFF\s]*<?<!--webforge\s*\r?\n[\s\S]*?-->/;
 
@@ -117,6 +161,7 @@ export const App: React.FC = () => {
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [metaDrawerOpen, setMetaDrawerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalMounted, setTerminalMounted] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [switchingVault, setSwitchingVault] = useState(false);
 
@@ -131,8 +176,18 @@ export const App: React.FC = () => {
   });
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [updateDialog, setUpdateDialog] = useState<{ installVersion?: string } | null>(null);
+  const [settingsModal, setSettingsModal] = useState<{ open: boolean; tab: 'preferences' | 'shortcuts' }>({
+    open: false,
+    tab: 'preferences',
+  });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  const [tabsMenuOpen, setTabsMenuOpen] = useState(false);
+  const [draggingTabPath, setDraggingTabPath] = useState<string | null>(null);
+  const [tabDropTarget, setTabDropTarget] = useState<string | null>(null);
+  const [findRequest, setFindRequest] = useState<{ query: string; nonce: number } | null>(null);
+  const [formatTick, setFormatTick] = useState(0);
+  const [windowFileDragOver, setWindowFileDragOver] = useState(false);
   const [saveConflict, setSaveConflict] = useState<{
     path: string; title: string; vaultId?: string | null; disk: { html: string; version: string } | null;
   } | null>(null);
@@ -143,6 +198,11 @@ export const App: React.FC = () => {
     () => openTabs.find((t) => t.path === activeTabPath) ?? null,
     [openTabs, activeTabPath]
   );
+  const duplicateTabTitles = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of openTabs) counts.set(t.title, (counts.get(t.title) ?? 0) + 1);
+    return counts;
+  }, [openTabs]);
 
   // Refs 给防抖/WebSocket/快捷键使用，避免闭包陈旧值
   const openTabsRef = useRef(openTabs);
@@ -163,9 +223,13 @@ export const App: React.FC = () => {
   const openSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
   const vaultSwitchRef = useRef(false);
+  const sessionReadyVaultRef = useRef<string | null>(null);
+  const closedTabsRef = useRef<string[]>([]);
+  const activeFolderRef = useRef<string>('');
   const docOperationsRef = useRef(new Map<string, Promise<unknown>>());
   const mainRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const tabsMenuRef = useRef<HTMLDivElement>(null);
 
   const updateVaultSnapshot = useCallback((snapshot: VaultSnapshot) => {
     if (snapshot.vaultId !== vaultRef.current.vaultId) return false;
@@ -206,6 +270,10 @@ export const App: React.FC = () => {
     }, ttl);
   }, []);
 
+  useEffect(() => {
+    if (terminalOpen && !terminalMounted) setTerminalMounted(true);
+  }, [terminalOpen, terminalMounted]);
+
   // ═══════ 主题应用 & 窗口标题 ═══════
 
   useEffect(() => {
@@ -232,16 +300,30 @@ export const App: React.FC = () => {
   // ═══════ 打开文件 / 保存 / 刷新 ═══════
 
   const openFile = useCallback(
-    async (relativePath: string, fragment?: string) => {
+    async (relativePath: string, fragment?: string, highlightQuery?: string) => {
       if (vaultSwitchRef.current) return;
       const seq = ++openSeqRef.current;
       const vaultId = vaultRef.current.vaultId;
       const existing = openTabsRef.current.find((t) => t.path === relativePath);
       if (existing) {
-        if (fragment !== undefined)
-          setOpenTabs((tabs) => tabs.map((tab) => tab.path === relativePath ? { ...tab, previewFragment: fragment } : tab));
+        if (fragment !== undefined || highlightQuery !== undefined) {
+          setOpenTabs((tabs) =>
+            tabs.map((tab) =>
+              tab.path === relativePath
+                ? {
+                    ...tab,
+                    previewFragment: fragment !== undefined ? fragment : tab.previewFragment,
+                    highlightQuery: highlightQuery !== undefined ? highlightQuery : tab.highlightQuery,
+                  }
+                : tab
+            )
+          );
+        }
         setActiveTabPath(existing.path);
         setSelectedNodePath(existing.path);
+        if (highlightQuery?.trim()) {
+          setFindRequest({ query: highlightQuery.trim(), nonce: Date.now() });
+        }
         return;
       }
 
@@ -262,6 +344,7 @@ export const App: React.FC = () => {
           version: data.version,
           previewFragment: fragment,
           previewRevision: Date.now(),
+          highlightQuery: highlightQuery?.trim() || undefined,
         };
 
         setOpenTabs((prev) => {
@@ -270,6 +353,9 @@ export const App: React.FC = () => {
         });
         setActiveTabPath(newTab.path);
         setSelectedNodePath(newTab.path);
+        if (highlightQuery?.trim()) {
+          setFindRequest({ query: highlightQuery.trim(), nonce: Date.now() });
+        }
         void api.getTree().then(updateVaultSnapshot).catch(() => {});
       } catch (e) {
         if (vaultId === vaultRef.current.vaultId) notify('error', '打开文件失败', (e as Error).message);
@@ -277,6 +363,111 @@ export const App: React.FC = () => {
     },
     [notify, setOpenTabs, updateVaultSnapshot]
   );
+
+  // 恢复上次关闭前该 Vault 的标签页会话（仅立即可视的活跃页读盘，其余标签按需懒加载，避免启动突增 I/O）
+  const restoreVaultSession = useCallback(
+    async (snap: VaultSnapshot) => {
+      sessionReadyVaultRef.current = null;
+      if (!snap.isOpen || !snap.vaultPath) return;
+      const saved = loadSavedSession(snap.vaultPath);
+      if (!saved || saved.tabs.length === 0) {
+        sessionReadyVaultRef.current = snap.vaultPath;
+        return;
+      }
+      const byPath = new Map(snap.files.map((f) => [f.relativePath, f]));
+      const toRestore = saved.tabs.filter((p) => byPath.has(p));
+      if (toRestore.length === 0) {
+        sessionReadyVaultRef.current = snap.vaultPath;
+        return;
+      }
+      const nextActive =
+        saved.active && toRestore.includes(saved.active)
+          ? saved.active
+          : toRestore[0];
+      const now = Date.now();
+      const restoredTabs: OpenTab[] = toRestore.map((p) => {
+        const info = byPath.get(p)!;
+        return {
+          path: info.relativePath,
+          fileName: info.fileName,
+          title: info.title || info.fileName.replace(/\.html?$/i, ''),
+          content: '',
+          savedContent: '',
+          meta: {
+            id: '',
+            title: info.title || info.fileName.replace(/\.html?$/i, ''),
+            sourceUrl: info.sourceUrl,
+            tags: info.tags,
+            created: info.lastModified,
+            modified: info.lastModified,
+            pinned: info.pinned,
+            description: info.description,
+          },
+          isDirty: false,
+          sizeBytes: info.sizeBytes,
+          lastModified: info.lastModified,
+          version: '',
+          previewRevision: now,
+          contentLoaded: false,
+        };
+      });
+      setOpenTabs(restoredTabs);
+      setActiveTabPath(nextActive);
+      setSelectedNodePath(nextActive);
+      sessionReadyVaultRef.current = snap.vaultPath;
+    },
+    [setOpenTabs]
+  );
+
+  // 按需补齐尚未读入全文的活跃标签（编辑、属性修改、保存冲突校验所需）
+  useEffect(() => {
+    if (!activeTab || activeTab.contentLoaded !== false) return;
+    const targetPath = activeTab.path;
+    const vaultId = vaultRef.current.vaultId;
+    let cancelled = false;
+    api
+      .readFile(targetPath, false)
+      .then((data) => {
+        if (cancelled || vaultId !== vaultRef.current.vaultId) return;
+        setOpenTabs((tabs) =>
+          tabs.map((t) =>
+            t.path === targetPath && t.contentLoaded === false
+              ? {
+                  ...t,
+                  content: data.html,
+                  savedContent: data.html,
+                  meta: data.meta,
+                  title: data.meta.title || t.title,
+                  sizeBytes: data.sizeBytes,
+                  lastModified: data.lastModified,
+                  version: data.version,
+                  contentLoaded: true,
+                }
+              : t
+          )
+        );
+        setEditorExternalVersion((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab?.path, activeTab?.contentLoaded, setOpenTabs]);
+
+  // 持久化当前 Vault 打开的标签页与活跃页
+  useEffect(() => {
+    if (!vault.isOpen || !vault.vaultPath || sessionReadyVaultRef.current !== vault.vaultPath) return;
+    const key = getSessionKey(vault.vaultPath);
+    if (!key) return;
+    try {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ tabs: openTabs.map((t) => t.path), active: activeTabPath })
+      );
+    } catch {
+      // ignore
+    }
+  }, [openTabs, activeTabPath, vault.isOpen, vault.vaultPath]);
 
   const refreshVault = useCallback(async (reloadCleanTabs = false) => {
     if (!vaultRef.current.isOpen) return;
@@ -292,7 +483,8 @@ export const App: React.FC = () => {
         .catch(() => {});
 
       if (!reloadCleanTabs) return;
-      const updates = await Promise.all(openTabsRef.current.map(async (tab) => {
+      const loadedTabs = openTabsRef.current.filter((t) => t.contentLoaded !== false);
+      const updates = await Promise.all(loadedTabs.map(async (tab) => {
         try {
           return { tab, fresh: await api.readFile(tab.path, false), missing: false };
         } catch (e) {
@@ -420,6 +612,7 @@ export const App: React.FC = () => {
 
   const forceCloseTab = useCallback((path: string) => {
     void enqueueDocumentOperation(path, () => api.clearPreviewBuffer(path)).catch(() => {});
+    closedTabsRef.current = [path, ...closedTabsRef.current.filter((p) => p !== path)].slice(0, 20);
     setOpenTabs((prev) => {
       const idx = prev.findIndex((t) => t.path === path);
       if (idx < 0) return prev;
@@ -431,6 +624,17 @@ export const App: React.FC = () => {
       return next;
     });
   }, [enqueueDocumentOperation, setOpenTabs]);
+
+  const reopenLastClosedTab = useCallback(() => {
+    while (closedTabsRef.current.length > 0) {
+      const candidate = closedTabsRef.current.shift()!;
+      const existsInVault = vaultRef.current.files.some((f) => f.relativePath === candidate);
+      if (existsInVault && !openTabsRef.current.some((t) => t.path === candidate)) {
+        void openFile(candidate);
+        return;
+      }
+    }
+  }, [openFile]);
 
   const requestUpdateInstall = (installVersion: string) => {
     setUpdateDialog(null);
@@ -479,6 +683,7 @@ export const App: React.FC = () => {
       setApiVaultId(snap.vaultId);
       openSeqRef.current++;
       refreshSeqRef.current++;
+      closedTabsRef.current = [];
       setOpenTabs([]);
       setActiveTabPath(null);
       setSelectedNodePath(null);
@@ -489,10 +694,14 @@ export const App: React.FC = () => {
       setSaveConflict(null);
       setVault(snap);
       setGit(gitOv);
-      if (updatedSettings) setSettings(updatedSettings);
-      notify('info', `已打开 Vault：${snap.vaultName}`, `${snap.fileCount} 个页面`);
+      if (updatedSettings) {
+        setSettings(updatedSettings);
+        if (typeof updatedSettings.splitRatio === 'number') setSplitRatio(updatedSettings.splitRatio);
+      }
+      notify('info', `已打开收藏库：${snap.vaultName}`, `${snap.fileCount} 篇网页`);
+      void restoreVaultSession(snap);
     },
-    [notify, setOpenTabs]
+    [notify, restoreVaultSession, setOpenTabs]
   );
 
   const pickVault = useCallback(() => {
@@ -648,12 +857,26 @@ export const App: React.FC = () => {
         setApiPort(data.apiPort);
         setVersion(data.version);
         setSettings(data.settings);
+        if (typeof data.settings.splitRatio === 'number') {
+          setSplitRatio(data.settings.splitRatio);
+        }
         vaultRef.current = data.vault;
         setApiVaultId(data.vault.vaultId);
         setVault(data.vault);
         setGit(data.git);
         setBooting(false);
         connectWs();
+        void restoreVaultSession(data.vault);
+        // Git 状态异步加载，绝不阻塞冷启动首帧渲染
+        if (data.vault.isOpen && !data.git) {
+          const bootVaultId = data.vault.vaultId;
+          api
+            .gitOverview()
+            .then((overview) => {
+              if (!disposed && bootVaultId === vaultRef.current.vaultId) setGit(overview);
+            })
+            .catch(() => {});
+        }
       })
       .catch((err: Error) => {
         if (!disposed) {
@@ -869,7 +1092,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveMeta = async (path: string, meta: HtmlDocumentMeta) => {
+  const handleSaveMeta = async (path: string, meta: HtmlDocumentMeta, silent = false) => {
     try {
       return await enqueueDocumentOperation(path, async () => {
         const vaultId = vaultRef.current.vaultId;
@@ -879,7 +1102,7 @@ export const App: React.FC = () => {
         if (vaultId !== vaultRef.current.vaultId) return false;
         applySavedDocument(path, tab.content, res, true);
         setContentRevision((v) => v + 1);
-        notify('success', '页面属性与标签已保存');
+        if (!silent) notify('success', '页面属性与标签已保存');
         return true;
       });
     } catch (e) {
@@ -1039,14 +1262,63 @@ export const App: React.FC = () => {
         case 'ctrl+p':
           setPaletteOpen((v) => !v);
           break;
+        case 'ctrl+f':
+          if (activeTabPathRef.current && settingsRef.current.viewMode !== 'source') {
+            setFindRequest({ query: '', nonce: Date.now() });
+          }
+          break;
         case 'ctrl+o':
           pickVault();
           break;
         case 'ctrl+n':
-          if (vaultRef.current.isOpen) setNewFileModal({ open: true, folder: '' });
+          if (vaultRef.current.isOpen) setNewFileModal({ open: true, folder: activeFolderRef.current });
           break;
         case 'ctrl+w':
           if (activeTabPathRef.current) requestCloseTab(activeTabPathRef.current);
+          break;
+        case 'ctrl+shift+t':
+          reopenLastClosedTab();
+          break;
+        case 'ctrl+tab':
+        case 'ctrl+shift+tab': {
+          const tabs = openTabsRef.current;
+          if (tabs.length < 2) break;
+          const idx = tabs.findIndex((t) => t.path === activeTabPathRef.current);
+          const step = combo === 'ctrl+shift+tab' ? -1 : 1;
+          const next = tabs[(Math.max(0, idx) + step + tabs.length) % tabs.length];
+          if (next) {
+            setActiveTabPath(next.path);
+            setSelectedNodePath(next.path);
+          }
+          break;
+        }
+        case 'ctrl+=':
+        case 'ctrl++':
+          if (settingsRef.current.viewMode === 'source') {
+            updateSettings({ editorFontSize: Math.min(24, settingsRef.current.editorFontSize + 1) });
+          } else {
+            updateSettings({ previewZoom: Math.min(200, (settingsRef.current.previewZoom ?? 100) + 10) });
+          }
+          break;
+        case 'ctrl+-':
+          if (settingsRef.current.viewMode === 'source') {
+            updateSettings({ editorFontSize: Math.max(11, settingsRef.current.editorFontSize - 1) });
+          } else {
+            updateSettings({ previewZoom: Math.max(50, (settingsRef.current.previewZoom ?? 100) - 10) });
+          }
+          break;
+        case 'ctrl+0':
+          if (settingsRef.current.viewMode === 'source') {
+            updateSettings({ editorFontSize: 14 });
+          } else {
+            updateSettings({ previewZoom: 100 });
+          }
+          break;
+        case 'ctrl+,':
+          setSettingsModal({ open: true, tab: 'preferences' });
+          break;
+        case 'ctrl+/':
+          setSettingsModal({ open: true, tab: 'shortcuts' });
           break;
         case 'ctrl+b':
           updateSettings({ sidebarCollapsed: !settingsRef.current.sidebarCollapsed });
@@ -1084,11 +1356,11 @@ export const App: React.FC = () => {
           break;
         case 'f5':
           void refreshVault(true);
-          notify('info', '已刷新 Vault 文件树');
+          notify('info', '已刷新收藏库文件树');
           break;
       }
     },
-    [saveTab, pickVault, requestCloseTab, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, notify, openSavedVersion]
+    [saveTab, pickVault, requestCloseTab, reopenLastClosedTab, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, notify, openSavedVersion]
   );
 
   useEffect(() => {
@@ -1148,6 +1420,15 @@ export const App: React.FC = () => {
         'ctrl+1',
         'ctrl+2',
         'ctrl+3',
+        'ctrl+tab',
+        'ctrl+shift+tab',
+        'ctrl+shift+t',
+        'ctrl+=',
+        'ctrl++',
+        'ctrl+-',
+        'ctrl+0',
+        'ctrl+,',
+        'ctrl+/',
         'ctrl+shift+f',
         'ctrl+shift+b',
         'ctrl+shift+c',
@@ -1155,6 +1436,11 @@ export const App: React.FC = () => {
         'ctrl+shift+l',
         'ctrl+shift+p',
       ];
+      if (combo === 'ctrl+f' && !inInput && settingsRef.current.viewMode !== 'source' && activeTabPathRef.current) {
+        e.preventDefault();
+        executeShortcut(combo);
+        return;
+      }
       if (handled.includes(combo)) {
         e.preventDefault();
         executeShortcut(combo);
@@ -1165,13 +1451,28 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [executeShortcut, selectedNodePath, updateDialog]);
 
-  // 关闭标签页右键菜单
+  // 关闭标签页右键菜单 / 全部标签下拉
   useEffect(() => {
-    if (!tabContextMenu) return;
-    const close = () => setTabContextMenu(null);
+    if (!tabContextMenu && !tabsMenuOpen) return;
+    const close = (e: MouseEvent) => {
+      if (tabContextMenu) setTabContextMenu(null);
+      if (tabsMenuOpen && tabsMenuRef.current && !tabsMenuRef.current.contains(e.target as Node)) {
+        setTabsMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTabContextMenu(null);
+        setTabsMenuOpen(false);
+      }
+    };
     window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [tabContextMenu]);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [tabContextMenu, tabsMenuOpen]);
 
   // ═══════ 拖拽调整侧栏 & 分屏宽度 ═══════
 
@@ -1201,14 +1502,16 @@ export const App: React.FC = () => {
     const container = workspaceRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    let latestRatio = splitRatio;
     const onMove = (ev: MouseEvent) => {
-      const ratio = Math.max(260 / rect.width, Math.min(1 - 300 / rect.width, (ev.clientX - rect.left) / rect.width));
-      setSplitRatio(ratio);
+      latestRatio = Math.max(260 / rect.width, Math.min(1 - 300 / rect.width, (ev.clientX - rect.left) / rect.width));
+      setSplitRatio(latestRatio);
     };
     const onUp = () => {
       setIsDraggingSplit(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      api.patchSettings({ splitRatio: Number(latestRatio.toFixed(4)) }).catch(() => {});
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -1218,37 +1521,47 @@ export const App: React.FC = () => {
 
   const paletteActions = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [
-      { id: 'act:open-vault', label: '打开或切换 Vault 文件夹', shortcut: 'Ctrl+O', category: 'action', run: pickVault },
-      { id: 'act:toggle-sidebar', label: '展开 / 收起侧边栏', shortcut: 'Ctrl+B', category: 'action', run: () => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed }) },
+      { id: 'act:open-vault', label: '打开或切换本地收藏库', shortcut: 'Ctrl+O', category: 'action', run: pickVault },
+      { id: 'act:settings', label: '打开偏好设置', shortcut: 'Ctrl+,', category: 'action', run: () => setSettingsModal({ open: true, tab: 'preferences' }) },
+      { id: 'act:shortcuts', label: '查看快捷键速查表', shortcut: 'Ctrl+/', category: 'action', run: () => setSettingsModal({ open: true, tab: 'shortcuts' }) },
+      { id: 'act:check-update', label: '检查 WebForge 软件更新', category: 'action', run: () => setUpdateDialog({}) },
+      { id: 'act:toggle-sidebar', label: '展开 / 收起左侧边栏', shortcut: 'Ctrl+B', category: 'action', run: () => updateSettings({ sidebarCollapsed: !settings.sidebarCollapsed }) },
       { id: 'act:toggle-term', label: '打开 / 收起集成终端 (ConPTY)', shortcut: 'Ctrl+`', category: 'action', run: () => setTerminalOpen((v) => !v) },
     ];
     if (vault.isOpen) {
       list.push(
-        { id: 'act:new-file', label: '新建 HTML 页面（支持选择模板）', shortcut: 'Ctrl+N', category: 'action', run: () => setNewFileModal({ open: true, folder: '' }) },
-        { id: 'act:new-folder', label: '新建文件夹', category: 'action', run: () => setNewFolderModal({ open: true, parent: '' }) },
-        { id: 'act:scrape', label: '从网页 URL 抓取并内联保存', category: 'action', run: () => setScrapeModal({ open: true, folder: '' }) },
+        { id: 'act:scrape', label: '从网页 URL 抓取并离线收藏', category: 'action', run: () => setScrapeModal({ open: true, folder: activeFolderRef.current }) },
+        { id: 'act:import', label: '导入本地 HTML 文件', category: 'action', run: () => void pickImport(activeFolderRef.current) },
         { id: 'act:search', label: '全文内容搜索', shortcut: 'Ctrl+Shift+F', category: 'action', run: () => { updateSettings({ sidebarCollapsed: false }); setSidebarTab('search'); } },
-        { id: 'act:mode-source', label: '视图模式：纯源码', shortcut: 'Ctrl+1', category: 'action', run: () => setViewMode('source') },
-        { id: 'act:mode-split', label: '视图模式：源码 + 实时预览分屏', shortcut: 'Ctrl+2', category: 'action', run: () => setViewMode('split') },
+        { id: 'act:sort', label: `文件树排序：切换为${(settings.sidebarSort ?? 'name') === 'name' ? '按最近修改' : '按名称'}`, category: 'action', run: () => updateSettings({ sidebarSort: (settingsRef.current.sidebarSort ?? 'name') === 'name' ? 'modified' : 'name' }) },
+        { id: 'act:reopen-tab', label: '恢复最近关闭的标签页', shortcut: 'Ctrl+Shift+T', category: 'action', run: reopenLastClosedTab },
+        { id: 'act:new-file', label: '新建空白 HTML 页面', shortcut: 'Ctrl+N', category: 'action', run: () => setNewFileModal({ open: true, folder: activeFolderRef.current }) },
+        { id: 'act:new-folder', label: '新建分类文件夹', category: 'action', run: () => setNewFolderModal({ open: true, parent: activeFolderRef.current }) },
         { id: 'act:mode-preview', label: '视图模式：沉浸预览', shortcut: 'Ctrl+3', category: 'action', run: () => setViewMode('preview') },
+        { id: 'act:mode-split', label: '视图模式：源码 + 实时预览分屏', shortcut: 'Ctrl+2', category: 'action', run: () => setViewMode('split') },
+        { id: 'act:mode-source', label: '视图模式：纯源码', shortcut: 'Ctrl+1', category: 'action', run: () => setViewMode('source') },
         { id: 'act:git-changes', label: 'Git：查看变更与提交', shortcut: 'Ctrl+Shift+C', category: 'action', run: () => setGitModal({ open: true, tab: 'changes' }) },
         { id: 'act:git-history', label: 'Git：查看提交历史与 Diff', shortcut: 'Ctrl+Shift+H', category: 'action', run: () => setGitModal({ open: true, tab: 'history' }) },
         { id: 'act:git-config', label: 'Git：配置远程仓库与 Token', category: 'action', run: () => setGitModal({ open: true, tab: 'config' }) },
         { id: 'act:git-pull', label: 'Git：Pull 拉取远程更新', shortcut: 'Ctrl+Shift+L', category: 'action', run: () => void handleGitPull() },
         { id: 'act:git-push', label: 'Git：Push 推送到远程', shortcut: 'Ctrl+Shift+P', category: 'action', run: () => void handleGitPush() },
-        { id: 'act:refresh', label: '刷新 Vault 文件树', shortcut: 'F5', category: 'action', run: () => void refreshVault(true) }
+        { id: 'act:refresh', label: '刷新收藏库文件树', shortcut: 'F5', category: 'action', run: () => void refreshVault(true) }
       );
     }
     if (activeTab) {
       list.push(
-        { id: 'act:editor-wrap', label: '编辑器：切换自动换行', category: 'action', run: () => updateSettings({ editorWordWrap: !settingsRef.current.editorWordWrap }) },
-        { id: 'act:save', label: `保存当前页面 (${activeTab.title})`, shortcut: 'Ctrl+S', category: 'action', run: () => void saveTab() },
-        { id: 'act:meta', label: '编辑当前页面标题、标签与属性', category: 'action', run: () => setMetaDrawerOpen((v) => !v) },
-        { id: 'act:browser', label: '在系统默认浏览器中打开当前页面', shortcut: 'Ctrl+Shift+B', category: 'action', run: () => void api.openExternal(activeTab.path) }
+        { id: 'act:find-in-page', label: '在当前网页中查找', shortcut: 'Ctrl+F', category: 'action', run: () => setFindRequest({ query: '', nonce: Date.now() }) },
+        { id: 'act:meta', label: '整理当前页面标题、文件夹与标签', category: 'action', run: () => setMetaDrawerOpen((v) => !v) },
+        { id: 'act:pin', label: activeTab.meta.pinned ? '取消置顶当前页面' : '置顶当前页面', category: 'action', run: () => void handleTogglePin(activeTab.path) },
+        { id: 'act:browser', label: '在系统默认浏览器中打开当前页面', shortcut: 'Ctrl+Shift+B', category: 'action', run: () => void openSavedVersion(activeTab.path) },
+        { id: 'act:format-html', label: '源码编辑器：格式化 HTML', category: 'action', run: () => setFormatTick((v) => v + 1) },
+        { id: 'act:editor-wrap', label: '源码编辑器：切换自动换行', category: 'action', run: () => updateSettings({ editorWordWrap: !settingsRef.current.editorWordWrap }) },
+        { id: 'act:editor-minimap', label: '源码编辑器：切换右侧缩略图 (Minimap)', category: 'action', run: () => updateSettings({ editorMinimap: !settingsRef.current.editorMinimap }) },
+        { id: 'act:save', label: `保存当前页面 (${activeTab.title})`, shortcut: 'Ctrl+S', category: 'action', run: () => void saveTab() }
       );
     }
     return list;
-  }, [vault.isOpen, activeTab, settings.sidebarCollapsed, pickVault, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, saveTab]);
+  }, [vault.isOpen, activeTab, settings.sidebarCollapsed, settings.sidebarSort, pickVault, pickImport, reopenLastClosedTab, updateSettings, setViewMode, handleGitPull, handleGitPush, refreshVault, saveTab, openSavedVersion]);
 
   // ═══════ 8 方向隐形原生窗口调整手柄（无边框 WebView2 全边缘丝滑缩放） ═══════
 
@@ -1283,18 +1596,73 @@ export const App: React.FC = () => {
   }
 
   const overlayProperties = mainWidth < 940;
-  const centralWidth = mainWidth - (metaDrawerOpen && !overlayProperties ? 320 : 0);
+  const centralWidth = mainWidth - (metaDrawerOpen && !overlayProperties ? 312 : 0);
   const compactSplit = settings.viewMode === 'split' && centralWidth < 620;
   const showEditor = settings.viewMode === 'source' || (settings.viewMode === 'split' && (!compactSplit || narrowSplitView === 'source'));
   const showPreview = settings.viewMode === 'preview' || (settings.viewMode === 'split' && (!compactSplit || narrowSplitView === 'preview'));
   const editorWidth = Math.max(260, Math.min(centralWidth - 305, centralWidth * splitRatio));
+  const previewZoom = settings.previewZoom ?? 100;
+  const activeSourceUrl = activeTab?.meta.sourceUrl && /^https?:\/\//i.test(activeTab.meta.sourceUrl)
+    ? activeTab.meta.sourceUrl
+    : null;
+
+  const reorderTabs = (fromPath: string, toPath: string) => {
+    if (fromPath === toPath) return;
+    setOpenTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.path === fromPath);
+      const toIdx = prev.findIndex((t) => t.path === toPath);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
 
   return (
     <div
-      className="flex h-full w-full flex-col overflow-hidden"
+      className="relative flex h-full w-full flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--wf-bg)', color: 'var(--wf-text)' }}
+      onDragOver={(e) => {
+        if (!vault.isOpen || draggingTabPath) return;
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setWindowFileDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setWindowFileDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        setWindowFileDragOver(false);
+        if (!vault.isOpen || draggingTabPath) return;
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          postNativeDropFiles(Array.from(e.dataTransfer.files), activeFolderRef.current);
+        }
+      }}
     >
       {ResizeEdges}
+
+      {/* 全窗口拖拽导入提示 */}
+      {windowFileDragOver && (
+        <div
+          className="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed backdrop-blur-xs"
+          style={{
+            borderColor: 'var(--wf-accent)',
+            backgroundColor: 'color-mix(in srgb, var(--wf-bg) 82%, transparent)',
+          }}
+        >
+          <Upload className="mb-2 h-8 w-8" style={{ color: 'var(--wf-accent)' }} />
+          <div className="text-[15px] font-semibold">松开以导入 HTML 网页</div>
+          <div className="mt-1 text-[12px]" style={{ color: 'var(--wf-text-dim)' }}>
+            将归档至：{activeFolderRef.current || '收藏库根目录'}
+          </div>
+        </div>
+      )}
 
       {/* ═══════════ 1. 顶部无边框集成标题栏 ═══════════ */}
       <TitleBar
@@ -1316,7 +1684,7 @@ export const App: React.FC = () => {
         onOpenGitModal={(tab) => setGitModal({ open: true, tab })}
         onGitPull={() => void handleGitPull()}
         onGitPush={() => void handleGitPush()}
-        onCheckUpdates={() => setUpdateDialog({})}
+        onOpenSettings={() => setSettingsModal({ open: true, tab: 'preferences' })}
       />
 
       {/* ═══════════ 2. 主体工作区 ═══════════ */}
@@ -1331,13 +1699,15 @@ export const App: React.FC = () => {
               vault={vault}
               width={settings.sidebarWidth}
               activeTab={sidebarTab}
+              sortBy={settings.sidebarSort ?? 'name'}
               activeFilePath={activeTabPath}
               selectedNodePath={selectedNodePath}
               selectedTag={selectedTag}
               searchScope={searchScope}
               onTabChange={setSidebarTab}
+              onSortChange={(sidebarSort) => updateSettings({ sidebarSort })}
               onSelectNode={(n) => setSelectedNodePath(n.relativePath)}
-              onOpenFile={(p) => void openFile(p)}
+              onOpenFile={(p, q) => void openFile(p, undefined, q)}
               onCreateFile={(folder) => setNewFileModal({ open: true, folder })}
               onCreateFolder={(parent) => setNewFolderModal({ open: true, parent })}
               onOpenScrape={(folder) => setScrapeModal({ open: true, folder })}
@@ -1360,6 +1730,7 @@ export const App: React.FC = () => {
               onPickVault={pickVault}
               renamingPath={renamingPath}
               onSetRenamingPath={setRenamingPath}
+              onActiveFolderChange={(folder) => { activeFolderRef.current = folder; }}
             />
             <div
               onMouseDown={startSidebarResize}
@@ -1370,107 +1741,322 @@ export const App: React.FC = () => {
 
         {/* 中间：标签栏 + 编辑器/预览分屏 + 属性侧栏 + 底部真实终端 */}
         <div ref={mainRef} className="relative flex min-w-0 flex-1 flex-col overflow-hidden" aria-busy={switchingVault}>
-          {/* 标签栏 + 文档视图控制 */}
+          {/* 标签栏 + 阅读/整理优先文档控制条 */}
           {openTabs.length > 0 && (
             <div
               className="flex h-[36px] shrink-0 items-center justify-between border-b pr-2"
               style={{ backgroundColor: 'var(--wf-sidebar)', borderColor: 'var(--wf-border)' }}
             >
-              {/* 可横向滚动的现代标签栏（明确高亮活跃标签！） */}
-              <div
-                className="flex h-full min-w-0 flex-1 items-end overflow-x-auto"
-                onWheel={(e) => {
-                  if (Math.abs(e.deltaY) > 0) {
-                    e.currentTarget.scrollLeft += e.deltaY;
-                  }
-                }}
-              >
-                {openTabs.map((tab) => {
-                  const active = tab.path === activeTabPath;
-                  return (
-                    <div
-                      key={tab.path}
-                      role="tab"
-                      aria-selected={active}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
-                        e.preventDefault();
-                        setActiveTabPath(tab.path);
-                        setSelectedNodePath(tab.path);
-                      }}
-                      onClick={() => {
-                        setActiveTabPath(tab.path);
-                        setSelectedNodePath(tab.path);
-                      }}
-                      onMouseDown={(e) => {
-                        if (e.button === 1) {
-                          e.preventDefault();
-                          requestCloseTab(tab.path);
-                        }
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setTabContextMenu({ x: e.clientX, y: e.clientY, path: tab.path });
-                      }}
-                      title={tab.path}
-                      className="group relative flex h-full max-w-[200px] min-w-[100px] shrink-0 cursor-pointer items-center gap-1.5 border-r px-3 transition-colors"
-                      style={{
-                        borderColor: 'var(--wf-border)',
-                        backgroundColor: active ? 'var(--wf-bg)' : 'transparent',
-                        color: active ? 'var(--wf-text)' : 'var(--wf-text-dim)',
-                      }}
-                    >
-                      {/* 活跃标签顶部精致色条 */}
-                      {active && (
-                        <span
-                          className="absolute top-0 right-0 left-0 h-[2px]"
-                          style={{ backgroundColor: 'var(--wf-accent)' }}
-                        />
-                      )}
-                      <FileCode2
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: active ? 'var(--wf-accent)' : 'var(--wf-text-muted)' }}
-                      />
-                      <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? 'font-medium' : ''}`}>
-                        {tab.title}
-                      </span>
-                      {tab.isDirty && (
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: 'var(--wf-warning)' }}
-                          title="有未保存修改"
-                        />
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          requestCloseTab(tab.path);
+              {/* 可拖拽排序、横向滚轮滚动的现代标签栏 */}
+              <div className="flex h-full min-w-0 flex-1 items-center">
+                <div
+                  className="wf-no-scrollbar flex h-full min-w-0 flex-1 items-end overflow-x-auto"
+                  onWheel={(e) => {
+                    if (Math.abs(e.deltaY) > 0) {
+                      e.currentTarget.scrollLeft += e.deltaY;
+                    }
+                  }}
+                >
+                  {openTabs.map((tab) => {
+                    const active = tab.path === activeTabPath;
+                    const isDup = (duplicateTabTitles.get(tab.title) ?? 0) > 1;
+                    const parentHint = isDup && tab.path.includes('/')
+                      ? tab.path.slice(0, tab.path.lastIndexOf('/')).split('/').pop()
+                      : null;
+                    const isDropTarget = tabDropTarget === tab.path && draggingTabPath !== tab.path;
+
+                    return (
+                      <div
+                        key={tab.path}
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggingTabPath(tab.path);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/webforge-tab', tab.path);
                         }}
-                        title="关闭标签页 (Ctrl+W)"
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-60 transition-opacity hover:bg-[var(--wf-hover)] hover:opacity-100"
+                        onDragOver={(e) => {
+                          if (!draggingTabPath || draggingTabPath === tab.path) return;
+                          e.preventDefault();
+                          setTabDropTarget(tab.path);
+                        }}
+                        onDragLeave={() => {
+                          if (tabDropTarget === tab.path) setTabDropTarget(null);
+                        }}
+                        onDrop={(e) => {
+                          if (!draggingTabPath) return;
+                          e.preventDefault();
+                          reorderTabs(draggingTabPath, tab.path);
+                          setDraggingTabPath(null);
+                          setTabDropTarget(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingTabPath(null);
+                          setTabDropTarget(null);
+                        }}
+                        role="tab"
+                        aria-selected={active}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+                          e.preventDefault();
+                          setActiveTabPath(tab.path);
+                          setSelectedNodePath(tab.path);
+                        }}
+                        onClick={() => {
+                          setActiveTabPath(tab.path);
+                          setSelectedNodePath(tab.path);
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            requestCloseTab(tab.path);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setTabContextMenu({ x: e.clientX, y: e.clientY, path: tab.path });
+                        }}
+                        title={tab.path}
+                        className="group relative flex h-full max-w-[210px] min-w-[96px] shrink-0 cursor-pointer items-center gap-1.5 border-r px-2.5 transition-colors"
+                        style={{
+                          borderColor: 'var(--wf-border)',
+                          backgroundColor: active ? 'var(--wf-bg)' : 'transparent',
+                          color: active ? 'var(--wf-text)' : 'var(--wf-text-dim)',
+                          boxShadow: isDropTarget ? 'inset 2px 0 0 var(--wf-accent)' : undefined,
+                        }}
                       >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  );
-                })}
+                        {active && (
+                          <span
+                            className="absolute top-0 right-0 left-0 h-[2px]"
+                            style={{ backgroundColor: 'var(--wf-accent)' }}
+                          />
+                        )}
+                        <FileCode2
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: active ? 'var(--wf-accent)' : 'var(--wf-text-muted)' }}
+                        />
+                        <span className={`min-w-0 flex-1 truncate text-[12px] ${active ? 'font-medium' : ''}`}>
+                          {tab.title}
+                          {parentHint && (
+                            <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--wf-text-muted)' }}>
+                              · {parentHint}
+                            </span>
+                          )}
+                        </span>
+
+                        {/* 脏点与关闭按钮复用同一 16px 槽位，给标题留足阅读宽度 */}
+                        <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                          {tab.isDirty && (
+                            <span
+                              className="h-2 w-2 rounded-full group-hover:hidden"
+                              style={{ backgroundColor: 'var(--wf-warning)' }}
+                              title="有未保存修改"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestCloseTab(tab.path);
+                            }}
+                            title="关闭标签页 (Ctrl+W)"
+                            aria-label={`关闭 ${tab.title}`}
+                            className={`flex h-4 w-4 items-center justify-center rounded transition-opacity hover:bg-[var(--wf-hover)] ${
+                              tab.isDirty
+                                ? 'hidden group-hover:flex'
+                                : active
+                                ? 'opacity-55 hover:opacity-100'
+                                : 'opacity-0 group-hover:opacity-75 hover:!opacity-100'
+                            }`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* 多标签下拉快速切换器 */}
+                {openTabs.length > 3 && (
+                  <div ref={tabsMenuRef} className="relative shrink-0 px-1">
+                    <button
+                      type="button"
+                      onClick={() => setTabsMenuOpen((v) => !v)}
+                      title={`已打开 ${openTabs.length} 个标签页`}
+                      aria-label="展开所有已打开标签页"
+                      className="flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{ color: 'var(--wf-text-muted)' }}
+                    >
+                      <span className="font-mono">{openTabs.length}</span>
+                      <ChevronDown className="h-3 w-3" />
+                    </button>
+                    {tabsMenuOpen && (
+                      <div
+                        className="wf-animate-pop wf-popover-shadow absolute top-full right-0 z-40 mt-1 w-64 max-h-72 overflow-y-auto rounded-xl border p-1"
+                        style={{ backgroundColor: 'var(--wf-surface)', borderColor: 'var(--wf-border-strong)' }}
+                      >
+                        {openTabs.map((t) => {
+                          const isAct = t.path === activeTabPath;
+                          return (
+                            <div
+                              key={t.path}
+                              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] hover:bg-[var(--wf-hover)]"
+                              style={{ backgroundColor: isAct ? 'var(--wf-accent-soft)' : undefined }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTabPath(t.path);
+                                  setSelectedNodePath(t.path);
+                                  setTabsMenuOpen(false);
+                                }}
+                                className="min-w-0 flex-1 truncate text-left"
+                                style={{ color: isAct ? 'var(--wf-accent)' : 'var(--wf-text)' }}
+                              >
+                                {t.title}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => requestCloseTab(t.path)}
+                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-[var(--wf-surface-2)]"
+                                style={{ color: 'var(--wf-text-muted)' }}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* 右侧文档动作组：清晰三段视图切换器 + 自动换行 + 保存 + 属性 + 外部浏览器 */}
+              {/* 右侧文档动作组：阅读与整理动作优先，所有控件统一 h-7 */}
               {activeTab && (
-                <div className="ml-2 flex shrink-0 items-center gap-1.5">
-                  {/* 清晰的 3 态分段控制器：源码 | 分屏 | 预览 */}
+                <div className="ml-2 flex shrink-0 items-center gap-1">
+                  {/* 一键置顶收藏 */}
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePin(activeTab.path)}
+                    title={activeTab.meta.pinned ? '取消置顶收藏' : '置顶此收藏页'}
+                    aria-label={activeTab.meta.pinned ? '取消置顶' : '置顶'}
+                    className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+                    style={{
+                      color: activeTab.meta.pinned ? 'var(--wf-warning)' : 'var(--wf-text-muted)',
+                      backgroundColor: activeTab.meta.pinned ? 'color-mix(in srgb, var(--wf-warning) 12%, transparent)' : 'transparent',
+                    }}
+                  >
+                    <Pin className="h-3.5 w-3.5 rotate-45" />
+                  </button>
+
+                  {/* 一键访问原始网页（仅当有来源 URL 时显示） */}
+                  {activeSourceUrl && (
+                    <button
+                      type="button"
+                      onClick={() => postNative({ type: 'open:external-url', url: activeSourceUrl })}
+                      title={`打开原始网页：${activeSourceUrl}`}
+                      aria-label="打开原始网页"
+                      className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{ color: 'var(--wf-text-dim)' }}
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {/* 页内查找 (Ctrl+F) */}
+                  {showPreview && (
+                    <button
+                      type="button"
+                      onClick={() => setFindRequest({ query: '', nonce: Date.now() })}
+                      title="在当前网页中查找 (Ctrl+F)"
+                      aria-label="在当前网页中查找"
+                      className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{ color: 'var(--wf-text-dim)' }}
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {/* 整理与属性抽屉 */}
+                  <button
+                    type="button"
+                    onClick={() => setMetaDrawerOpen((v) => !v)}
+                    title="整理标题、文件夹与标签"
+                    className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors hover:bg-[var(--wf-hover)]"
+                    style={{
+                      backgroundColor: metaDrawerOpen ? 'var(--wf-accent-soft)' : 'transparent',
+                      color: metaDrawerOpen ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
+                    }}
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    <span>属性</span>
+                    {activeTab.meta.tags.length > 0 && (
+                      <span
+                        className="rounded-full px-1.5 font-mono text-[10px]"
+                        style={{ backgroundColor: 'var(--wf-surface)', color: 'var(--wf-text-dim)' }}
+                      >
+                        {activeTab.meta.tags.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* 在系统浏览器打开 */}
+                  <button
+                    type="button"
+                    onClick={() => void openSavedVersion(activeTab.path)}
+                    title="在系统默认浏览器中打开 (Ctrl+Shift+B)"
+                    aria-label="在系统默认浏览器中打开"
+                    className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+                    style={{ color: 'var(--wf-text-dim)' }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+
+                  {/* 仅在源码/分屏或存在未保存修改时才显示编辑器相关按钮，阅读时零干扰 */}
+                  {showEditor && (
+                    <button
+                      type="button"
+                      onClick={() => setFormatTick((v) => v + 1)}
+                      title="格式化 HTML 代码"
+                      aria-label="格式化 HTML 代码"
+                      className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
+                      style={{ color: 'var(--wf-text-dim)' }}
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {(showEditor || activeTab.isDirty || activeTab.diskChanged) && (
+                    <button
+                      type="button"
+                      onClick={() => void saveTab(activeTab.path)}
+                      title={activeTab.diskChanged ? '磁盘文件已变化，查看保存选项 (Ctrl+S)' : '保存 (Ctrl+S)'}
+                      disabled={!activeTab.isDirty && !activeTab.diskChanged}
+                      className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors hover:opacity-90 disabled:opacity-45"
+                      style={{
+                        backgroundColor: activeTab.isDirty || activeTab.diskChanged ? 'var(--wf-accent)' : 'transparent',
+                        color: activeTab.isDirty || activeTab.diskChanged ? 'var(--wf-accent-fg)' : 'var(--wf-text-dim)',
+                      }}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>保存</span>
+                    </button>
+                  )}
+
+                  <span className="mx-0.5 h-4 w-px" style={{ backgroundColor: 'var(--wf-border)' }} />
+
+                  {/* 精致 3 态视图切换：预览放首位 */}
                   <div
-                    className="flex items-center rounded-lg p-0.5 text-[11px]"
+                    className="flex h-7 items-center rounded-lg p-0.5 text-[11px]"
                     style={{ backgroundColor: 'var(--wf-bg)', border: '1px solid var(--wf-border)' }}
                   >
                     {(
                       [
-                        { id: 'source', label: '源码', icon: Code2, tip: '纯源码编辑 (Ctrl+1)' },
-                        { id: 'split', label: '分屏', icon: Columns2, tip: '源码 + 实时预览 (Ctrl+2)' },
                         { id: 'preview', label: '预览', icon: Eye, tip: '沉浸预览 (Ctrl+3)' },
+                        { id: 'split', label: '分屏', icon: Columns2, tip: '源码 + 实时预览 (Ctrl+2)' },
+                        { id: 'source', label: '源码', icon: Code2, tip: '纯源码编辑 (Ctrl+1)' },
                       ] as const
                     ).map((m) => {
                       const Icon = m.icon;
@@ -1481,10 +2067,10 @@ export const App: React.FC = () => {
                           type="button"
                           onClick={() => setViewMode(m.id)}
                           title={m.tip}
-                          className="flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-all"
+                          className="flex h-full items-center gap-1 rounded-md px-2 font-medium transition-all"
                           style={{
                             backgroundColor: active ? 'var(--wf-accent-soft)' : 'transparent',
-                            color: active ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
+                            color: active ? 'var(--wf-accent)' : 'var(--wf-text-muted)',
                           }}
                         >
                           <Icon className="h-3 w-3" />
@@ -1498,51 +2084,12 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setNarrowSplitView((current) => current === 'source' ? 'preview' : 'source')}
-                      className="h-7 rounded-md px-2 hover:bg-[var(--wf-hover)]"
+                      className="h-7 rounded-md px-2 text-[12px] hover:bg-[var(--wf-hover)]"
                       style={{ color: 'var(--wf-text-dim)' }}
                     >
-                      {narrowSplitView === 'source' ? '查看预览' : '返回源码'}
+                      {narrowSplitView === 'source' ? '看预览' : '看源码'}
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => void saveTab(activeTab.path)}
-                    title={activeTab.diskChanged ? '磁盘文件已变化，查看保存选项 (Ctrl+S)' : '保存 (Ctrl+S)'}
-                    disabled={!activeTab.isDirty && !activeTab.diskChanged}
-                    className="flex h-7 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors hover:opacity-90 disabled:opacity-70"
-                    style={{
-                      backgroundColor: activeTab.isDirty ? 'var(--wf-accent)' : 'transparent',
-                      color: activeTab.isDirty ? 'var(--wf-accent-fg)' : 'var(--wf-text-dim)',
-                    }}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>保存</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMetaDrawerOpen((v) => !v)}
-                    title="编辑页面标题、标签与属性"
-                    className="flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors hover:bg-[var(--wf-hover)]"
-                    style={{
-                      backgroundColor: metaDrawerOpen ? 'var(--wf-accent-soft)' : 'transparent',
-                      color: metaDrawerOpen ? 'var(--wf-accent)' : 'var(--wf-text-dim)',
-                    }}
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                    <span>属性</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    style={{ display: showPreview ? 'none' : undefined, color: 'var(--wf-text-dim)' }}
-                    onClick={() => void openSavedVersion(activeTab.path)}
-                    title="在系统浏览器中打开已保存版本 (Ctrl+Shift+B)"
-                    className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--wf-hover)]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               )}
             </div>
@@ -1557,35 +2104,52 @@ export const App: React.FC = () => {
                 onPickVault={pickVault}
                 onImport={pickImport}
                 onOpenVault={openVaultByPath}
-                onNewFile={() => setNewFileModal({ open: true, folder: '' })}
-                onScrapeUrl={() => setScrapeModal({ open: true, folder: '' })}
+                onNewFile={() => setNewFileModal({ open: true, folder: activeFolderRef.current })}
+                onScrapeUrl={() => setScrapeModal({ open: true, folder: activeFolderRef.current })}
                 onOpenCommandPalette={() => setPaletteOpen(true)}
                 onOpenFile={(p) => void openFile(p)}
+                onSelectTag={(tag) => {
+                  if (settings.sidebarCollapsed) updateSettings({ sidebarCollapsed: false });
+                  setSelectedTag(tag);
+                  setSidebarTab('files');
+                }}
               />
             ) : (
               <div ref={workspaceRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                {/* Monaco 源码区 */}
+                {/* Monaco 源码区（按需懒加载：纯预览模式下完全不下载不解析 3.3MB Monaco） */}
+                {showEditor && (
                   <div
                     className="min-h-0 overflow-hidden"
-                    style={{ display: showEditor ? undefined : 'none', width: showPreview ? editorWidth : '100%' }}
+                    style={{ width: showPreview ? editorWidth : '100%' }}
                   >
-                    <MonacoCodeEditor
-                      key={vault.vaultId ?? vault.vaultPath}
-                      tabPath={activeTab.path}
-                      content={activeTab.content}
-                      externalVersion={editorExternalVersion}
-                      openTabPaths={openTabs.map((t) => t.path)}
-                      theme={activeTheme}
-                      fontSize={settings.editorFontSize}
-                      wordWrap={settings.editorWordWrap}
-                      minimap={settings.editorMinimap && (!showPreview || editorWidth >= 360)}
-                      visible={showEditor}
-                      readOnly={switchingVault}
-                      onChange={handleEditorChange}
-                      onSaveShortcut={() => void saveTab()}
-                      onCursorChange={(line, column) => setCursorPos({ line, column })}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="flex h-full w-full items-center justify-center text-[12px]" style={{ color: 'var(--wf-text-muted)' }}>
+                          正在加载 HTML 源码编辑器…
+                        </div>
+                      }
+                    >
+                      <MonacoCodeEditor
+                        key={vault.vaultId ?? vault.vaultPath}
+                        tabPath={activeTab.path}
+                        content={activeTab.content}
+                        externalVersion={editorExternalVersion}
+                        openTabPaths={openTabs.map((t) => t.path)}
+                        theme={activeTheme}
+                        fontSize={settings.editorFontSize}
+                        wordWrap={settings.editorWordWrap}
+                        minimap={settings.editorMinimap && (!showPreview || editorWidth >= 360)}
+                        visible={showEditor}
+                        readOnly={switchingVault || activeTab.contentLoaded === false}
+                        formatTick={formatTick}
+                        highlightQuery={activeTab.highlightQuery}
+                        onChange={handleEditorChange}
+                        onSaveShortcut={() => void saveTab()}
+                        onCursorChange={(line, column) => setCursorPos({ line, column })}
+                      />
+                    </Suspense>
                   </div>
+                )}
 
                 {/* 分屏拖拽手柄 */}
                 {showEditor && showPreview && (
@@ -1604,8 +2168,12 @@ export const App: React.FC = () => {
                       fragment={activeTab.previewFragment}
                       revision={activeTab.previewRevision}
                       viewport={settings.previewViewport}
+                      zoom={previewZoom}
+                      compactChrome={settings.viewMode === 'preview'}
+                      findRequest={findRequest}
                       isDraggingSplitter={isDraggingSplit}
                       onViewportChange={(vp) => updateSettings({ previewViewport: vp })}
+                      onZoomChange={(z) => updateSettings({ previewZoom: z })}
                       onReload={() => syncPreview(activeTab.path)}
                       onOpenExternal={() => void openSavedVersion(activeTab.path)}
                       onOpenVaultFile={(path, fragment) => void openFile(path, fragment)}
@@ -1617,30 +2185,41 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* 右侧页面属性与标签编辑面板 */}
+            {/* 右侧自动保存属性与整理面板 */}
             <MetadataDrawer
               key={vault.vaultId ?? vault.vaultPath}
               overlay={overlayProperties}
               visible={metaDrawerOpen}
               tab={activeTab}
               allTags={vault.tags}
+              folders={vault.folders}
               onSaveMeta={handleSaveMeta}
+              onMoveFile={handleMoveNode}
+              onRevealInExplorer={(p) => void api.revealInExplorer(p)}
+              onCopyPath={(p) => {
+                void navigator.clipboard.writeText(p);
+                notify('info', '已复制相对路径', p);
+              }}
               onClose={() => setMetaDrawerOpen(false)}
               onDraftsChange={trackMetadataDrafts}
             />
           </div>
 
-          {/* 底部真实 Windows ConPTY 集成终端 */}
-          <TerminalDrawer
-            visible={terminalOpen}
-            height={settings.terminalHeight}
-            shell={settings.terminalShell}
-            theme={activeTheme}
-            vaultPath={vault.vaultPath}
-            onChangeShell={(sh) => updateSettings({ terminalShell: sh })}
-            onResizeHeight={(h) => updateSettings({ terminalHeight: h })}
-            onClose={() => setTerminalOpen(false)}
-          />
+          {/* 底部真实 Windows ConPTY 集成终端（首次展开时才加载 xterm.js） */}
+          {terminalMounted && (
+            <Suspense fallback={null}>
+              <TerminalDrawer
+                visible={terminalOpen}
+                height={settings.terminalHeight}
+                shell={settings.terminalShell}
+                theme={activeTheme}
+                vaultPath={vault.vaultPath}
+                onChangeShell={(sh) => updateSettings({ terminalShell: sh })}
+                onResizeHeight={(h) => updateSettings({ terminalHeight: h })}
+                onClose={() => setTerminalOpen(false)}
+              />
+            </Suspense>
+          )}
           {switchingVault && (
             <div role="status" className="absolute inset-0 z-40 grid place-items-center bg-black/30">
               <span className="rounded-lg px-4 py-2 text-sm" style={{ background: 'var(--wf-sidebar)' }}>正在打开收藏库…</span>
@@ -1677,38 +2256,56 @@ export const App: React.FC = () => {
 
         <div className="flex shrink-0 items-center gap-3">
           {activeTab && showEditor && (
-            <span className="font-mono text-[10.5px]">
+            <span className="font-mono text-[11px]">
               Ln {cursorPos.line}, Col {cursorPos.column}
             </span>
           )}
+          {activeTab && showPreview && previewZoom !== 100 && (
+            <button
+              type="button"
+              onClick={() => updateSettings({ previewZoom: 100 })}
+              title="点击重置阅读缩放至 100% (Ctrl+0)"
+              className="rounded px-1 font-mono text-[11px] hover:bg-[var(--wf-hover)]"
+              style={{ color: 'var(--wf-accent)' }}
+            >
+              {previewZoom}%
+            </button>
+          )}
           <span
-            className="flex items-center gap-1 font-mono text-[10.5px]"
+            className="flex items-center gap-1 font-mono text-[11px]"
             title={`浏览器扩展本地接口已就绪 (http://127.0.0.1:${apiPort})`}
           >
             <Radio className="h-3 w-3" style={{ color: 'var(--wf-success)' }} />
             :{apiPort}
           </span>
-          <span className="font-semibold" style={{ color: 'var(--wf-accent)' }}>
+          <button
+            type="button"
+            onClick={() => setUpdateDialog({})}
+            title="点击检查 WebForge 更新"
+            className="rounded px-1 font-semibold transition-colors hover:bg-[var(--wf-hover)]"
+            style={{ color: 'var(--wf-accent)' }}
+          >
             WebForge v{version}
-          </span>
+          </button>
         </div>
       </footer>
 
       {/* ═══════════ 4. 标签页右键菜单 ═══════════ */}
       {tabContextMenu && (
         <div
-          className="wf-animate-pop fixed z-50 w-44 rounded-xl border p-1 shadow-2xl"
+          className="wf-animate-pop wf-popover-shadow fixed z-50 w-48 rounded-xl border p-1"
           style={{
-            left: Math.min(tabContextMenu.x, window.innerWidth - 190),
-            top: Math.min(tabContextMenu.y, window.innerHeight - 170),
+            left: Math.min(tabContextMenu.x, window.innerWidth - 204),
+            top: Math.min(tabContextMenu.y, window.innerHeight - 200),
             backgroundColor: 'var(--wf-surface)',
             borderColor: 'var(--wf-border-strong)',
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
           {[
-            { label: '关闭标签页', run: () => requestCloseTab(tabContextMenu.path) },
+            { icon: X, label: '关闭标签页', run: () => requestCloseTab(tabContextMenu.path) },
             {
+              icon: X,
               label: '关闭其他标签页',
               run: () => {
                 const others = openTabsRef.current.filter((t) => t.path !== tabContextMenu.path);
@@ -1718,6 +2315,7 @@ export const App: React.FC = () => {
               },
             },
             {
+              icon: X,
               label: '关闭右侧标签页',
               run: () => {
                 const idx = openTabsRef.current.findIndex((t) => t.path === tabContextMenu.path);
@@ -1727,25 +2325,27 @@ export const App: React.FC = () => {
                 });
               },
             },
-            { label: '在浏览器中打开', run: () => void api.openExternal(tabContextMenu.path) },
+            { icon: ExternalLink, label: '在浏览器中打开', run: () => void openSavedVersion(tabContextMenu.path) },
             {
+              icon: Copy,
               label: '复制相对路径',
               run: () => {
                 void navigator.clipboard.writeText(tabContextMenu.path);
                 notify('info', '已复制路径', tabContextMenu.path);
               },
             },
-          ].map((item) => (
+          ].map(({ icon: Icon, label, run }) => (
             <button
-              key={item.label}
+              key={label}
               type="button"
               onClick={() => {
                 setTabContextMenu(null);
-                item.run();
+                run();
               }}
-              className="w-full rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--wf-hover)]"
             >
-              {item.label}
+              <Icon className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>{label}</span>
             </button>
           ))}
         </div>
@@ -1755,6 +2355,7 @@ export const App: React.FC = () => {
       <CommandPalette
         open={paletteOpen}
         files={vault.files}
+        recentFiles={vault.recentFiles}
         actions={paletteActions}
         onOpenFile={(p) => void openFile(p)}
         onSearchContent={(query) => {
@@ -1766,6 +2367,20 @@ export const App: React.FC = () => {
         onSelectTheme={(themeId) => updateSettings({ themeId })}
         onClose={() => setPaletteOpen(false)}
       />
+
+      {settingsModal.open && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsModal.open}
+            initialTab={settingsModal.tab}
+            settings={settings}
+            version={version}
+            onUpdateSettings={updateSettings}
+            onCheckUpdates={() => setUpdateDialog({})}
+            onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
+          />
+        </Suspense>
+      )}
 
       <NewFileModal
         open={newFileModal.open}
@@ -1792,42 +2407,48 @@ export const App: React.FC = () => {
         onClose={() => setScrapeModal({ open: false, folder: '' })}
       />
 
-      <GitModal
-        key={vault.vaultId ?? vault.vaultPath}
-        open={gitModal.open}
-        initialTab={gitModal.tab}
-        vault={vault}
-        git={git}
-        isSyncing={isSyncing}
-        onClose={() => setGitModal((g) => ({ ...g, open: false }))}
-        onGitUpdated={(ov, updatedVault) => {
-          if (vault.vaultId !== vaultRef.current.vaultId) return;
-          setGit(ov);
-          if (updatedVault) updateVaultSnapshot(updatedVault);
-        }}
-        onOpenConflict={(path) => {
-          setGitModal((current) => ({ ...current, open: false }));
-          void openFile(path);
-          setViewMode('source');
-        }}
-        onPull={handleGitPull}
-        onPush={handleGitPush}
-        onNotify={(kind, title, detail) => {
-          if (vault.vaultId === vaultRef.current.vaultId) notify(kind, title, detail);
-        }}
-      />
+      {gitModal.open && (
+        <Suspense fallback={null}>
+          <GitModal
+            key={vault.vaultId ?? vault.vaultPath}
+            open={gitModal.open}
+            initialTab={gitModal.tab}
+            vault={vault}
+            git={git}
+            isSyncing={isSyncing}
+            onClose={() => setGitModal((g) => ({ ...g, open: false }))}
+            onGitUpdated={(ov, updatedVault) => {
+              if (vault.vaultId !== vaultRef.current.vaultId) return;
+              setGit(ov);
+              if (updatedVault) updateVaultSnapshot(updatedVault);
+            }}
+            onOpenConflict={(path) => {
+              setGitModal((current) => ({ ...current, open: false }));
+              void openFile(path);
+              setViewMode('source');
+            }}
+            onPull={handleGitPull}
+            onPush={handleGitPush}
+            onNotify={(kind, title, detail) => {
+              if (vault.vaultId === vaultRef.current.vaultId) notify(kind, title, detail);
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal state={confirmDialog} onClose={() => setConfirmDialog(null)} />
       {updateDialog && (
-        <UpdateDialog
-          key={updateDialog.installVersion ?? 'check'}
-          currentVersion={version}
-          installVersion={updateDialog.installVersion}
-          onClose={() => setUpdateDialog(null)}
-          onInstall={requestUpdateInstall}
-          onCheckAgain={() => setUpdateDialog({})}
-          onBeforeApply={verifyUpdateCanClose}
-        />
+        <Suspense fallback={null}>
+          <UpdateDialog
+            key={updateDialog.installVersion ?? 'check'}
+            currentVersion={version}
+            installVersion={updateDialog.installVersion}
+            onClose={() => setUpdateDialog(null)}
+            onInstall={requestUpdateInstall}
+            onCheckAgain={() => setUpdateDialog({})}
+            onBeforeApply={verifyUpdateCanClose}
+          />
+        </Suspense>
       )}
       {saveConflict && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-5">

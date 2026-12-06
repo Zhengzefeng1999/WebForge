@@ -259,6 +259,18 @@ export const GitModal: React.FC<GitModalProps> = ({
     );
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmAbort) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, confirmAbort, onClose]);
+
   if (!open) return null;
 
   return (

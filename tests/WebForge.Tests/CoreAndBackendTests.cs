@@ -269,6 +269,33 @@ public class CoreAndBackendTests : IDisposable
         var previewDisk = await http.GetStringAsync($"{server.PreviewBaseUrl}/vault/posts/demo.html");
         Assert.Contains("DiskVersion", previewDisk);
         Assert.Contains("data-webforge-bridge", previewDisk);
+        Assert.Contains("wf-preview:find", previewDisk);
+        Assert.Contains("wf-preview:zoom", previewDisk);
+        Assert.Contains("'ctrl+f'", previewDisk);
+
+        // 6) 内部偏好设置：splitRatio / sidebarSort / previewZoom 校验与范围保护
+        using (var setReq = new HttpRequestMessage(HttpMethod.Put, $"{server.ApiBaseUrl}/internal/settings"))
+        {
+            setReq.Headers.Add("X-WebForge-Internal-Token", server.InternalToken);
+            setReq.Content = JsonContent.Create(new { splitRatio = 0.95, sidebarSort = "modified", previewZoom = 250 });
+            var setRes = await http.SendAsync(setReq);
+            Assert.Equal(HttpStatusCode.OK, setRes.StatusCode);
+            var setBody = await setRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(0.8, setBody.GetProperty("splitRatio").GetDouble(), 3);
+            Assert.Equal("modified", setBody.GetProperty("sidebarSort").GetString());
+            Assert.Equal(200, setBody.GetProperty("previewZoom").GetInt32());
+        }
+
+        using (var badSortReq = new HttpRequestMessage(HttpMethod.Put, $"{server.ApiBaseUrl}/internal/settings"))
+        {
+            badSortReq.Headers.Add("X-WebForge-Internal-Token", server.InternalToken);
+            badSortReq.Content = JsonContent.Create(new { sidebarSort = "invalid-mode", previewZoom = 10 });
+            var badSortRes = await http.SendAsync(badSortReq);
+            Assert.Equal(HttpStatusCode.OK, badSortRes.StatusCode);
+            var badSortBody = await badSortRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("modified", badSortBody.GetProperty("sidebarSort").GetString());
+            Assert.Equal(50, badSortBody.GetProperty("previewZoom").GetInt32());
+        }
 
         state.SetLivePreviewBuffer("posts/demo.html", "<html><body><p>LiveMemoryVersion</p></body></html>");
         var previewLive = await http.GetStringAsync($"{server.PreviewBaseUrl}/vault/posts/demo.html");

@@ -48,10 +48,13 @@ public partial class VaultService : IDisposable
     private FileSystemWatcher? _watcher;
     private Timer? _watchDebounce;
     private readonly object _watchLock = new();
+    private readonly ConcurrentDictionary<string, MetaCacheEntry> _metaCache = new(StringComparer.OrdinalIgnoreCase);
     private Action<string>? _onExternalChange;
     private string _lastWatchReason = "external";
     private long _suppressWatchUntilTicks;
     private bool _disposed;
+
+    private sealed record MetaCacheEntry(long LastWriteTicks, long SizeBytes, HtmlDocumentMeta? Meta);
 
     public string VaultPath => _vaultPath;
     public VaultConfig Config => _config;
@@ -225,8 +228,7 @@ public partial class VaultService : IDisposable
 
     public List<VaultFileInfo> ListFiles()
     {
-        var files = new List<VaultFileInfo>();
-        if (!Directory.Exists(_vaultPath)) return files;
+        if (!Directory.Exists(_vaultPath)) return [];
 
         var opts = new EnumerationOptions
         {
@@ -235,6 +237,7 @@ public partial class VaultService : IDisposable
             AttributesToSkip = FileAttributes.System,
         };
 
+        var candidates = new List<(string FullPath, string RelativePath)>();
         foreach (var filePath in Directory.EnumerateFiles(_vaultPath, "*.htm*", opts))
         {
             var ext = Path.GetExtension(filePath);
@@ -244,29 +247,61 @@ public partial class VaultService : IDisposable
 
             var relativePath = Path.GetRelativePath(_vaultPath, filePath).Replace('\\', '/');
             if (IsIgnoredPath(relativePath)) continue;
+            candidates.Add((filePath, relativePath));
+        }
 
+        // 清理已删除文件的元数据缓存，避免长期运行内存增长
+        if (_metaCache.Count > candidates.Count + 32)
+        {
+            var alive = new HashSet<string>(candidates.Select(c => c.RelativePath), StringComparer.OrdinalIgnoreCase);
+            foreach (var key in _metaCache.Keys)
+                if (!alive.Contains(key)) _metaCache.TryRemove(key, out _);
+        }
+
+        var results = new ConcurrentBag<VaultFileInfo>();
+        void ProcessItem((string FullPath, string RelativePath) item)
+        {
             try
             {
-                var fileInfo = new FileInfo(filePath);
-                var meta = ReadMeta(filePath);
-                files.Add(new VaultFileInfo
+                var fileInfo = new FileInfo(item.FullPath);
+                var ticks = fileInfo.LastWriteTimeUtc.Ticks;
+                var size = fileInfo.Length;
+                HtmlDocumentMeta? meta;
+                if (_metaCache.TryGetValue(item.RelativePath, out var cached) &&
+                    cached.LastWriteTicks == ticks &&
+                    cached.SizeBytes == size)
                 {
-                    RelativePath = relativePath,
-                    FileName = Path.GetFileName(filePath),
+                    meta = cached.Meta;
+                }
+                else
+                {
+                    meta = ReadMeta(item.FullPath);
+                    _metaCache[item.RelativePath] = new MetaCacheEntry(ticks, size, meta);
+                }
+
+                results.Add(new VaultFileInfo
+                {
+                    RelativePath = item.RelativePath,
+                    FileName = Path.GetFileName(item.FullPath),
                     IsDirectory = false,
-                    Title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta.Title : Path.GetFileNameWithoutExtension(filePath),
+                    Title = !string.IsNullOrWhiteSpace(meta?.Title) ? meta.Title : Path.GetFileNameWithoutExtension(item.FullPath),
                     Description = meta?.Description,
                     SourceUrl = meta?.SourceUrl,
                     Tags = meta?.Tags ?? [],
                     Pinned = meta?.Pinned ?? false,
                     LastModified = fileInfo.LastWriteTimeUtc,
-                    SizeBytes = fileInfo.Length,
+                    SizeBytes = size,
                 });
             }
             catch { }
         }
 
-        return files.OrderBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
+        if (candidates.Count > 8)
+            Parallel.ForEach(candidates, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) }, ProcessItem);
+        else
+            foreach (var item in candidates) ProcessItem(item);
+
+        return results.OrderBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public List<string> ListFolders()

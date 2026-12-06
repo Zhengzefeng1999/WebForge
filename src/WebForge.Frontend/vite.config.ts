@@ -19,10 +19,8 @@ export default defineConfig({
     chunkSizeWarningLimit: 3500,
     rollupOptions: {
       output: {
-        manualChunks: {
-          monaco: ['monaco-editor'],
-          xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-web-links'],
-          icons: ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules/lucide-react')) return 'icons';
         },
       },
     },

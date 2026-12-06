@@ -26,6 +26,9 @@ export interface AppSettings {
   editorWordWrap: boolean;
   editorMinimap: boolean;
   previewViewport: 'desktop' | 'tablet' | 'mobile';
+  splitRatio?: number;
+  sidebarSort?: 'name' | 'modified';
+  previewZoom?: number;
 }
 
 export interface HtmlDocumentMeta {
@@ -174,6 +177,8 @@ export interface OpenTab {
   diskChanged?: 'modified' | 'missing';
   previewFragment?: string;
   previewRevision: number;
+  highlightQuery?: string;
+  contentLoaded?: boolean;
 }
 
 export interface SavedDocument {

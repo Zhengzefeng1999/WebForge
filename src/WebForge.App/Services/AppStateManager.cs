@@ -55,12 +55,12 @@ public sealed class AppStateManager : IDisposable
         var last = Settings.LastVaultPath;
         if (!string.IsNullOrWhiteSpace(last) && Directory.Exists(last))
         {
-            try { OpenVault(last); }
+            try { OpenVault(last, buildSnapshot: false); }
             catch { }
         }
     }
 
-    public VaultSnapshot OpenVault(string path)
+    public VaultSnapshot OpenVault(string path, bool buildSnapshot = true)
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new InvalidOperationException("Vault 路径不能为空");
@@ -71,7 +71,7 @@ public sealed class AppStateManager : IDisposable
         var nextVault = new VaultService(fullPath);
         var nextId = Guid.NewGuid().ToString("N");
         GitSyncService? nextGit = null;
-        VaultSnapshot snapshot;
+        VaultSnapshot? snapshot = null;
         lock (_vaultLock)
         {
             if (_vault != null && string.Equals(_vault.VaultPath, nextVault.VaultPath, StringComparison.OrdinalIgnoreCase))
@@ -86,7 +86,8 @@ public sealed class AppStateManager : IDisposable
                 nextVault.Initialize();
                 warning = nextVault.DetectSourceRepoWarning();
                 nextGit = new GitSyncService(fullPath) { SourceRepoGuardMessage = warning };
-                snapshot = BuildSnapshot(nextVault, nextId, warning);
+                if (buildSnapshot)
+                    snapshot = BuildSnapshot(nextVault, nextId, warning);
                 nextVault.StartWatching(changedRelPath =>
                     BroadcastEvent("vault:changed", new { vaultId = nextId, reason = "fs-watch", path = changedRelPath }));
             }
@@ -110,7 +111,7 @@ public sealed class AppStateManager : IDisposable
         nextGit.AutoCommitCompleted += result =>
             BroadcastEvent("git:auto-committed", new { vaultId = nextId, result.Success, result.Message });
         _ = StartVaultGitAsync(nextVault, nextGit, nextId);
-        return snapshot;
+        return snapshot ?? new VaultSnapshot { IsOpen = true, VaultId = nextId, VaultPath = nextVault.VaultPath, VaultName = nextVault.Config.VaultName };
     }
 
     private async Task StartVaultGitAsync(VaultService vault, GitSyncService git, string vaultId)

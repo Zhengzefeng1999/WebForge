@@ -1,5 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import * as monaco from 'monaco-editor';
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
+import 'monaco-editor/esm/vs/editor/edcore.main';
+import 'monaco-editor/esm/vs/basic-languages/html/html.contribution';
+import 'monaco-editor/esm/vs/basic-languages/css/css.contribution';
+import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution';
+import 'monaco-editor/esm/vs/language/html/monaco.contribution';
+import 'monaco-editor/esm/vs/language/css/monaco.contribution';
+import 'monaco-editor/esm/vs/language/json/monaco.contribution';
+import 'monaco-editor/esm/vs/language/typescript/monaco.contribution';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
@@ -73,6 +81,8 @@ interface MonacoCodeEditorProps {
   minimap: boolean;
   visible: boolean;
   readOnly?: boolean;
+  formatTick?: number;
+  highlightQuery?: string;
   onChange: (path: string, newContent: string) => void;
   onSaveShortcut: () => void;
   onCursorChange: (line: number, column: number) => void;
@@ -89,6 +99,8 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
   minimap,
   visible,
   readOnly = false,
+  formatTick = 0,
+  highlightQuery,
   onChange,
   onSaveShortcut,
   onCursorChange,
@@ -245,6 +257,23 @@ export const MonacoCodeEditor: React.FC<MonacoCodeEditorProps> = ({
       requestAnimationFrame(() => editorRef.current?.layout());
     }
   }, [visible]);
+
+  useEffect(() => {
+    if (!formatTick || !visible) return;
+    void editorRef.current?.getAction('editor.action.formatDocument')?.run();
+  }, [formatTick, visible]);
+
+  useEffect(() => {
+    if (!visible || !highlightQuery?.trim()) return;
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model) return;
+    const matches = model.findMatches(highlightQuery.trim(), true, false, false, null, false, 1);
+    if (matches.length > 0) {
+      editor.setSelection(matches[0].range);
+      editor.revealRangeInCenter(matches[0].range);
+    }
+  }, [highlightQuery, tabPath, visible]);
 
   return <div ref={containerRef} className="h-full w-full overflow-hidden" />;
 };

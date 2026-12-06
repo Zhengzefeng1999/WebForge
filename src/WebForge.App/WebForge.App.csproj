@@ -18,7 +18,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
-    <Version>3.0.1</Version>
+    <Version>3.1.0</Version>
     <Product>WebForge</Product>
     <Authors>Zhengzefeng</Authors>
   </PropertyGroup>
