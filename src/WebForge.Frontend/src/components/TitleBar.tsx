@@ -6,12 +6,14 @@ import {
   GitBranch,
   History,
   Minus,
+  Moon,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Square,
   Copy,
+  Sun,
   Terminal,
   X,
   ArrowDownToLine,
@@ -20,7 +22,7 @@ import {
   FolderRoot,
   Settings,
 } from 'lucide-react';
-import { THEMES, type ThemeDefinition } from '../themes';
+import { DARK_THEMES, LIGHT_THEMES, type ThemeDefinition } from '../themes';
 import type { GitOverview, VaultSnapshot } from '../types';
 import { postNative } from '../api';
 
@@ -131,19 +133,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </button>
 
-        {/* 自定义矢量徽标 */}
+        {/* 瓷白朱印矢量徽标（与 app.ico 一致） */}
         <div className="flex items-center gap-1.5 pl-0.5">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" className="shrink-0">
+          <svg width="19" height="19" viewBox="0 0 64 64" fill="none" className="shrink-0">
             <defs>
-              <linearGradient id="wf-logo-grad" x1="0" y1="0" x2="24" y2="24">
-                <stop offset="0%" stopColor="#5b6ee1" />
-                <stop offset="100%" stopColor="#28326b" />
+              <linearGradient id="wf-logo-tile" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FCF9F2" />
+                <stop offset="100%" stopColor="#E9DFCF" />
+              </linearGradient>
+              <linearGradient id="wf-logo-ribbon" x1="36" y1="14" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#EC5236" />
+                <stop offset="100%" stopColor="#B92718" />
               </linearGradient>
             </defs>
-            <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#wf-logo-grad)" />
-            <path d="M8.5 8.5L5.2 12L8.5 15.5" stroke="#f5b971" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M15.5 8.5L18.8 12L15.5 15.5" stroke="#f5b971" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M13.2 7.5L10.8 16.5" stroke="#eef2ff" strokeWidth="1.7" strokeLinecap="round" />
+            <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#wf-logo-tile)" stroke="#D5C9B6" strokeWidth="2" />
+            <path d="M13 21.5C13 19.6 14.5 18.2 16.4 18.5L29.5 21C30.9 21.3 32 22.4 32 23.8V45.5C32 45.5 24.5 42.6 15.8 43.4C14.2 43.6 13 42.3 13 40.7V21.5Z" fill="#FFFFFF" stroke="#CFC3B0" strokeWidth="1.8" strokeLinejoin="round" />
+            <path d="M51 21.5C51 19.6 49.5 18.2 47.6 18.5L34.5 21C33.1 21.3 32 22.4 32 23.8V45.5C32 45.5 39.5 42.6 48.2 43.4C49.8 43.6 51 42.3 51 40.7V21.5Z" fill="#FAF6EE" stroke="#CFC3B0" strokeWidth="1.8" strokeLinejoin="round" />
+            <path d="M37.5 15H45.2C46.3 15 47.2 15.9 47.2 17V35.2C47.2 36.1 46.1 36.6 45.4 36L41.35 32.6L37.3 36C36.6 36.6 35.5 36.1 35.5 35.2V17C35.5 15.9 36.4 15 37.5 15Z" fill="url(#wf-logo-ribbon)" />
           </svg>
           <span className="text-[12.5px] font-semibold tracking-tight" style={{ color: 'var(--wf-text)' }}>
             WebForge
@@ -428,51 +434,67 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
           {themeMenuOpen && (
             <div
-              className="wf-animate-pop wf-popover-shadow absolute top-full right-0 mt-1.5 w-64 overflow-hidden rounded-xl border p-2"
+              className="wf-animate-pop wf-popover-shadow absolute top-full right-0 mt-1.5 max-h-[78vh] w-[360px] overflow-y-auto rounded-xl border p-2.5"
               style={{
                 backgroundColor: 'var(--wf-surface)',
                 borderColor: 'var(--wf-border-strong)',
               }}
             >
-              <div className="mb-1.5 px-2 text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--wf-text-muted)' }}>
-                界面主题 (8 套配色)
-              </div>
-              <div className="space-y-0.5">
-                {THEMES.map((t) => {
-                  const selected = t.id === activeTheme.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectTheme(t.id);
-                        setThemeMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--wf-hover)]"
-                      style={{ backgroundColor: selected ? 'var(--wf-accent-soft)' : 'transparent' }}
-                    >
-                      <div className="flex shrink-0 items-center -space-x-1">
-                        {t.swatches.map((hex, i) => (
-                          <span
-                            key={i}
-                            className="h-3.5 w-3.5 rounded-full border"
-                            style={{ backgroundColor: hex, borderColor: 'var(--wf-border-strong)' }}
-                          />
-                        ))}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[12px] font-medium" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
-                          {t.name}
-                        </div>
-                        <div className="text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
-                          {t.subtitle}
-                        </div>
-                      </div>
-                      {selected && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
-                    </button>
-                  );
-                })}
-              </div>
+              {[
+                { label: `浅色阅读 (${LIGHT_THEMES.length})`, icon: Sun, list: LIGHT_THEMES },
+                { label: `深色沉浸 (${DARK_THEMES.length})`, icon: Moon, list: DARK_THEMES },
+              ].map((group, gi) => {
+                const GroupIcon = group.icon;
+                return (
+                  <div key={group.label} className={gi > 0 ? 'mt-2.5 border-t pt-2.5' : ''} style={{ borderColor: 'var(--wf-border)' }}>
+                    <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wide" style={{ color: 'var(--wf-text-muted)' }}>
+                      <GroupIcon className="h-3 w-3" />
+                      <span>{group.label}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {group.list.map((t) => {
+                        const selected = t.id === activeTheme.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectTheme(t.id);
+                              setThemeMenuOpen(false);
+                            }}
+                            className="flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-all hover:border-[var(--wf-accent)]"
+                            style={{
+                              backgroundColor: selected ? 'var(--wf-accent-soft)' : 'var(--wf-bg)',
+                              borderColor: selected ? 'var(--wf-accent)' : 'var(--wf-border)',
+                            }}
+                          >
+                            {/* 迷你窗口配色缩略图 */}
+                            <span
+                              className="relative flex h-6 w-8 shrink-0 overflow-hidden rounded border"
+                              style={{ backgroundColor: t.vars.bg, borderColor: t.vars.borderStrong }}
+                            >
+                              <span className="h-full w-2.5 shrink-0" style={{ backgroundColor: t.vars.sidebar }} />
+                              <span className="flex flex-1 flex-col justify-between p-1">
+                                <span className="h-1 w-3 rounded-full" style={{ backgroundColor: t.vars.accent }} />
+                                <span className="h-0.5 w-full rounded-full opacity-55" style={{ backgroundColor: t.vars.textMuted }} />
+                              </span>
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[11.5px] font-semibold" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
+                                {t.name}
+                              </div>
+                              <div className="truncate text-[10px]" style={{ color: 'var(--wf-text-muted)' }}>
+                                {t.subtitle}
+                              </div>
+                            </div>
+                            {selected && <Check className="h-3 w-3 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

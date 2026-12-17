@@ -5,13 +5,15 @@ import {
   Eye,
   Keyboard,
   Minus,
+  Moon,
   Palette,
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Sun,
   X,
 } from 'lucide-react';
-import { THEMES } from '../themes';
+import { DARK_THEMES, LIGHT_THEMES, THEMES } from '../themes';
 import type { AppSettings } from '../types';
 
 interface SettingsModalProps {
@@ -158,45 +160,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <section>
                 <div className="mb-2.5 flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--wf-text-dim)' }}>
                   <Palette className="h-3.5 w-3.5" style={{ color: 'var(--wf-accent)' }} />
-                  界面主题（8 套配色）
+                  界面主题（{THEMES.length} 套精选配色）
                 </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {THEMES.map((t) => {
-                    const selected = t.id === settings.themeId;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => onUpdateSettings({ themeId: t.id })}
-                        className="flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors hover:border-[var(--wf-accent)]"
-                        style={{
-                          backgroundColor: selected ? 'var(--wf-accent-soft)' : 'var(--wf-bg)',
-                          borderColor: selected ? 'var(--wf-accent)' : 'var(--wf-border)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center -space-x-1">
-                            {t.swatches.map((hex, i) => (
-                              <span
-                                key={i}
-                                className="h-3.5 w-3.5 rounded-full border"
-                                style={{ backgroundColor: hex, borderColor: 'var(--wf-border-strong)' }}
-                              />
-                            ))}
-                          </div>
-                          {selected && <Check className="h-3.5 w-3.5" style={{ color: 'var(--wf-accent)' }} />}
-                        </div>
-                        <div>
-                          <div className="text-[12px] font-semibold" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
-                            {t.name}
-                          </div>
-                          <div className="text-[11px]" style={{ color: 'var(--wf-text-muted)' }}>
-                            {t.subtitle}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-3">
+                  {[
+                    { label: `浅色阅读 (${LIGHT_THEMES.length})`, icon: Sun, list: LIGHT_THEMES },
+                    { label: `深色沉浸 (${DARK_THEMES.length})`, icon: Moon, list: DARK_THEMES },
+                  ].map(({ label, icon: GroupIcon, list }) => (
+                    <div key={label}>
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--wf-text-muted)' }}>
+                        <GroupIcon className="h-3 w-3" />
+                        <span>{label}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {list.map((t) => {
+                          const selected = t.id === settings.themeId;
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ themeId: t.id })}
+                              className="flex flex-col gap-1.5 rounded-xl border p-2 text-left transition-colors hover:border-[var(--wf-accent)]"
+                              style={{
+                                backgroundColor: selected ? 'var(--wf-accent-soft)' : 'var(--wf-bg)',
+                                borderColor: selected ? 'var(--wf-accent)' : 'var(--wf-border)',
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                {/* 迷你界面色块预览 */}
+                                <span
+                                  className="flex h-6 w-11 overflow-hidden rounded-md border"
+                                  style={{ backgroundColor: t.vars.bg, borderColor: t.vars.borderStrong }}
+                                >
+                                  <span className="h-full w-3 shrink-0" style={{ backgroundColor: t.vars.sidebar }} />
+                                  <span className="flex flex-1 flex-col justify-between p-1">
+                                    <span className="h-1 w-4 rounded-full" style={{ backgroundColor: t.vars.accent }} />
+                                    <span className="h-0.5 w-full rounded-full opacity-55" style={{ backgroundColor: t.vars.textMuted }} />
+                                  </span>
+                                </span>
+                                {selected && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
+                              </div>
+                              <div>
+                                <div className="truncate text-[12px] font-semibold" style={{ color: selected ? 'var(--wf-accent)' : 'var(--wf-text)' }}>
+                                  {t.name}
+                                </div>
+                                <div className="truncate text-[10.5px]" style={{ color: 'var(--wf-text-muted)' }}>
+                                  {t.subtitle}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </section>
 

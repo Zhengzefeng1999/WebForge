@@ -82,8 +82,8 @@ public partial class MainWindow : Window
         }
         _restoreMaximized = s.WindowMaximized;
 
-        var isLight = s.ThemeId is "morandi-beige" or "morandi-sage";
-        ApplyWindowBackground(ThemeBackgroundHex(s.ThemeId), !isLight);
+        var isLight = ThemeCatalog.IsLight(s.ThemeId);
+        ApplyWindowBackground(ThemeCatalog.BackgroundHex(s.ThemeId), !isLight);
     }
 
     private void SaveWindowBounds()
@@ -112,7 +112,7 @@ public partial class MainWindow : Window
         src?.AddHook(WindowProc);
 
         // Windows 11 原生圆角 & 沉浸式深浅色框架
-        var isLight = _state.Settings.ThemeId is "morandi-beige" or "morandi-sage";
+        var isLight = ThemeCatalog.IsLight(_state.Settings.ThemeId);
         ApplyDwmAttributes(hwnd, isDark: !isLight);
     }
 
@@ -156,7 +156,7 @@ public partial class MainWindow : Window
 
     private void ApplyNativeTheme(string themeId, bool isDark)
     {
-        Dispatcher.BeginInvoke(() => ApplyWindowBackground(ThemeBackgroundHex(themeId), isDark));
+        Dispatcher.BeginInvoke(() => ApplyWindowBackground(ThemeCatalog.BackgroundHex(themeId), isDark));
     }
 
     private void ApplyWindowBackground(string hex, bool isDark)
@@ -187,18 +187,6 @@ public partial class MainWindow : Window
         }
         catch { }
     }
-
-    private static string ThemeBackgroundHex(string themeId) => themeId switch
-    {
-        "forest-dark" => "#151915",
-        "ocean-dark" => "#13191e",
-        "sunset-dark" => "#1b1715",
-        "morandi-beige" => "#f6f3ee",
-        "morandi-sage" => "#f1f4ee",
-        "morandi-charcoal" => "#1f1d1a",
-        "morandi-slate" => "#1c2024",
-        _ => "#161722",
-    };
 
     // ═══════ 启动与 WebView2 初始化 ═══════
 

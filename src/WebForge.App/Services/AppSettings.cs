@@ -29,6 +29,39 @@ public class AppSettings
     public int PreviewZoom { get; set; } = 100; // 50..200
 }
 
+public static class ThemeCatalog
+{
+    private static readonly Dictionary<string, (string BackgroundHex, bool IsLight)> Themes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // 浅色阅读系列（8 套）
+        ["porcelain-vermilion"] = ("#faf7f2", true),
+        ["swiss-paper"] = ("#f8f9fb", true),
+        ["morandi-beige"] = ("#f6f1e7", true),
+        ["morandi-sage"] = ("#eff5ee", true),
+        ["nordic-mist"] = ("#f1f6fb", true),
+        ["sakura-blush"] = ("#fdf4f6", true),
+        ["wisteria-cream"] = ("#f6f4fc", true),
+        ["sepia-kindle"] = ("#f2e7d3", true),
+        // 深色沉浸系列（8 套）
+        ["obsidian-jade"] = ("#0c1513", false),
+        ["aurora-dark"] = ("#141625", false),
+        ["rose-pine"] = ("#191724", false),
+        ["ocean-dark"] = ("#0c1821", false),
+        ["sunset-dark"] = ("#1d1411", false),
+        ["forest-dark"] = ("#191c15", false),
+        ["morandi-slate"] = ("#242933", false),
+        ["morandi-charcoal"] = ("#101012", false),
+    };
+
+    public static bool IsLight(string? themeId) =>
+        !string.IsNullOrWhiteSpace(themeId) && Themes.TryGetValue(themeId, out var info) && info.IsLight;
+
+    public static string BackgroundHex(string? themeId) =>
+        !string.IsNullOrWhiteSpace(themeId) && Themes.TryGetValue(themeId, out var info)
+            ? info.BackgroundHex
+            : "#141625";
+}
+
 public static class AppSettingsStore
 {
     private static readonly object LockObj = new();

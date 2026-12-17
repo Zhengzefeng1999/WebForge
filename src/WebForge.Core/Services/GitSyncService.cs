@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LibGit2Sharp;
 using WebForge.Core.Models;
 
@@ -804,9 +806,11 @@ public class GitSyncService : IDisposable
 
             var actualBranch = repo.Head.FriendlyName ?? Branch;
             var credentials = new UsernamePasswordCredentials { Username = "token", Password = _cachedToken };
-            var fetchOptions = new FetchOptions { CredentialsProvider = (_, _, _) => credentials };
-            var certCheck = BuildCertificateCheck();
-            if (certCheck != null) fetchOptions.CertificateCheck = certCheck;
+            var fetchOptions = new FetchOptions
+            {
+                CredentialsProvider = (_, _, _) => credentials,
+                CertificateCheck = BuildCertificateCheck(),
+            };
 
             var fetchRefSpec = $"+refs/heads/{Branch}:refs/remotes/origin/{Branch}";
             try
@@ -815,9 +819,9 @@ public class GitSyncService : IDisposable
             }
             catch (LibGit2SharpException ex)
             {
-                // 如果是 TLS 证书错误必须向上抛给 WithTlsFallback；如果是远端空仓库则继续推送
-                if (IsTlsRevocationError(ex.Message))
-                    return new SyncResult { Success = false, Message = $"Push 失败: {TranslateGitError(ex.Message)}" };
+                // 如果是 TLS 证书错误必须返回 IsTlsFailure 给 WithTlsFallback；如果是远端空仓库则继续推送
+                if (IsTlsCertificateError(ex.Message))
+                    return new SyncResult { Success = false, Message = $"Push 失败: {TranslateGitError(ex.Message)}", IsTlsFailure = true };
             }
 
             var remoteTrackingRef = repo.Refs[$"refs/remotes/origin/{Branch}"];
@@ -839,9 +843,11 @@ public class GitSyncService : IDisposable
                 }
             }
 
-            var pushOptions = new PushOptions { CredentialsProvider = (_, _, _) => credentials };
-            var certCheckPush = BuildCertificateCheck();
-            if (certCheckPush != null) pushOptions.CertificateCheck = certCheckPush;
+            var pushOptions = new PushOptions
+            {
+                CredentialsProvider = (_, _, _) => credentials,
+                CertificateCheck = BuildCertificateCheck(),
+            };
 
             var refSpec = $"refs/heads/{actualBranch}:refs/heads/{Branch}";
             repo.Network.Push(remote, refSpec, pushOptions);
@@ -850,7 +856,12 @@ public class GitSyncService : IDisposable
         }
         catch (Exception ex)
         {
-            return new SyncResult { Success = false, Message = $"Push 失败: {TranslateGitError(ex.Message)}" };
+            return new SyncResult
+            {
+                Success = false,
+                Message = $"Push 失败: {TranslateGitError(ex.Message)}",
+                IsTlsFailure = IsTlsCertificateError(ex.Message),
+            };
         }
     }
 
@@ -883,10 +894,9 @@ public class GitSyncService : IDisposable
             var fetchOptions = new FetchOptions
             {
                 CredentialsProvider = (_, _, _) =>
-                    new UsernamePasswordCredentials { Username = "token", Password = _cachedToken }
+                    new UsernamePasswordCredentials { Username = "token", Password = _cachedToken },
+                CertificateCheck = BuildCertificateCheck(),
             };
-            var certCheck = BuildCertificateCheck();
-            if (certCheck != null) fetchOptions.CertificateCheck = certCheck;
 
             var refSpec = $"+refs/heads/{Branch}:refs/remotes/origin/{Branch}";
             repo.Network.Fetch(remote.Name, [refSpec], fetchOptions);
@@ -924,7 +934,12 @@ public class GitSyncService : IDisposable
         }
         catch (Exception ex)
         {
-            return new SyncResult { Success = false, Message = $"Pull 失败: {TranslateGitError(ex.Message)}" };
+            return new SyncResult
+            {
+                Success = false,
+                Message = $"Pull 失败: {TranslateGitError(ex.Message)}",
+                IsTlsFailure = IsTlsCertificateError(ex.Message),
+            };
         }
     }
 
@@ -964,10 +979,8 @@ public class GitSyncService : IDisposable
 
     // ═══════ TLS 校验策略 ═══════
 
-    private LibGit2Sharp.Handlers.CertificateCheckHandler? BuildCertificateCheck()
+    private LibGit2Sharp.Handlers.CertificateCheckHandler BuildCertificateCheck()
     {
-        if (InsecureTlsHosts.Count == 0 && string.IsNullOrEmpty(_sessionInsecureHost)) return null;
-
         var allowList = InsecureTlsHosts
             .Where(h => !string.IsNullOrWhiteSpace(h))
             .Select(h => h.Trim().TrimStart('*').TrimStart('.').ToLowerInvariant())
@@ -976,30 +989,69 @@ public class GitSyncService : IDisposable
         if (!string.IsNullOrEmpty(_sessionInsecureHost))
             allowList.Add(_sessionInsecureHost.ToLowerInvariant());
 
-        if (allowList.Count == 0) return null;
-
         return (cert, valid, host) =>
         {
-            if (host != null && allowList.Contains(host.ToLowerInvariant()))
-                return cert != null;
-            return valid;
+            if (valid) return true;
+            if (cert == null) return false;
+
+            // 1. 优先用 Windows 系统根证书库做严格校验（验证证书链、有效期、主机名，仅跳过经常失败的 CRL/OCSP 联网吊销查询）。
+            //    这样 Watt Toolkit / Steam++ / 企业代理只要已在 Windows 信任根证书，无需降级 TLS 即可安全直连。
+            if (cert is CertificateX509 x509 && !string.IsNullOrWhiteSpace(host)
+                && VerifyWithSystemStoreNoRevocation(x509.Certificate, host))
+            {
+                return true;
+            }
+
+            // 2. 若系统根证书库也未信任，再按主机白名单（用户显式配置或 WithTlsFallback 临时探测）放行
+            if (!string.IsNullOrWhiteSpace(host) && allowList.Contains(host.ToLowerInvariant()))
+                return true;
+
+            return false;
         };
     }
 
-    private static string TranslateGitError(string message)
+    internal static bool VerifyWithSystemStoreNoRevocation(X509Certificate rawCert, string host)
     {
-        if (IsTlsRevocationError(message))
+        try
+        {
+            using var cert2 = new X509Certificate2(rawCert);
+            if (!cert2.MatchesHostname(host, allowWildcards: true, allowCommonName: true))
+                return false;
+
+            using var chain = new X509Chain();
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+            return chain.Build(cert2);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string TranslateGitError(string message)
+    {
+        if (IsTlsCertificateError(message))
         {
             return "TLS 证书校验未通过。常见原因是本机运行了 HTTPS 中间人代理"
-                 + "（SteamTools / Watt / Clash / Fiddler 等），导致证书吊销检查无法完成。";
+                 + "（Watt Toolkit / SteamTools / Clash / Fiddler 等），导致证书链或吊销检查无法完成。";
         }
         return message;
     }
 
-    private static bool IsTlsRevocationError(string message)
-        => message.Contains("revocation status could not be verified", StringComparison.OrdinalIgnoreCase)
+    internal static bool IsTlsCertificateError(string message)
+        => message.Contains("revocation", StringComparison.OrdinalIgnoreCase)
         || message.Contains("unable to get local issuer certificate", StringComparison.OrdinalIgnoreCase)
-        || message.Contains("certificate has expired", StringComparison.OrdinalIgnoreCase);
+        || message.Contains("certificate has expired", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("ssl certificate is invalid", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("the certificate is invalid", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("self signed certificate", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("self-signed certificate", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("unable to verify the first certificate", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("certificate verify failed", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("untrusted root", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("user rejected certificate", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("TLS 证书校验未通过", StringComparison.OrdinalIgnoreCase);
 
     private string? RemoteHost()
     {
@@ -1007,10 +1059,10 @@ public class GitSyncService : IDisposable
         return Uri.TryCreate(RemoteUrl, UriKind.Absolute, out var u) ? u.Host : null;
     }
 
-    private SyncResult WithTlsFallback(Func<SyncResult> op)
+    internal SyncResult WithTlsFallback(Func<SyncResult> op)
     {
         var first = op();
-        if (first.Success || !IsTlsRevocationError(first.Message)) return first;
+        if (first.Success || (!first.IsTlsFailure && !IsTlsCertificateError(first.Message))) return first;
 
         var host = RemoteHost();
         if (string.IsNullOrEmpty(host)) return first;
@@ -1083,6 +1135,8 @@ public record SyncResult
     public bool Success { get; init; }
     public string Message { get; init; } = "";
     public string? InsecureTlsSuggestion { get; init; }
+    [JsonIgnore]
+    public bool IsTlsFailure { get; init; }
 }
 
 public record GitOverview

@@ -366,4 +366,76 @@ public class CoreAndBackendTests : IDisposable
         var finished = await Task.WhenAny(disposeTask, Task.Delay(3000));
         Assert.True(finished == disposeTask, $"关闭存在活跃 WebSocket 的后端服务超时（已耗时 {sw.ElapsedMilliseconds}ms）");
     }
+
+    // ═══════ 7. Git TLS 代理兼容与安全校验回归测试 ═══════
+
+    [Fact]
+    public async Task GitSyncService_TlsFallbackTriggersEvenAfterChineseErrorTranslation()
+    {
+        var repoDir = Path.Combine(_tempRoot, "tls-fallback-vault");
+        Directory.CreateDirectory(repoDir);
+        using var git = new GitSyncService(repoDir);
+        var init = await git.InitializeAsync("https://github.com/example/vault.git", "ghp_dummy_token", "main");
+        Assert.True(init.Success);
+
+        var attempts = 0;
+        var res = git.WithTlsFallback(() =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                return new SyncResult
+                {
+                    Success = false,
+                    Message = $"Pull 失败: {GitSyncService.TranslateGitError("revocation status could not be verified")}",
+                    IsTlsFailure = true,
+                };
+            }
+            return new SyncResult { Success = true, Message = "已拉取远端更新" };
+        });
+
+        Assert.Equal(2, attempts);
+        Assert.True(res.Success);
+        Assert.Equal("github.com", res.InsecureTlsSuggestion);
+        Assert.True(GitSyncService.IsTlsCertificateError("the SSL certificate is invalid"));
+        Assert.True(GitSyncService.IsTlsCertificateError("unable to get local issuer certificate"));
+        Assert.True(GitSyncService.IsTlsCertificateError("TLS 证书校验未通过"));
+    }
+
+    [Fact]
+    public void GitSyncService_SystemStoreVerifierRejectsUntrustedSelfSignedCertificate()
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var req = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=github.com",
+            rsa,
+            System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        var san = new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+        san.AddDnsName("github.com");
+        req.CertificateExtensions.Add(san.Build());
+        using var selfSigned = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+
+        // 未安装在 Windows 受信任根证书库的自签证书必须被严格拒绝，避免降级 TLS 安全
+        Assert.False(GitSyncService.VerifyWithSystemStoreNoRevocation(selfSigned, "github.com"));
+        Assert.False(GitSyncService.VerifyWithSystemStoreNoRevocation(selfSigned, "other.example.com"));
+    }
+
+    [Fact]
+    public void ThemeCatalog_CoversAllSixteenLightAndDarkThemes()
+    {
+        string[] lightIds = ["porcelain-vermilion", "swiss-paper", "morandi-beige", "morandi-sage", "nordic-mist", "sakura-blush", "wisteria-cream", "sepia-kindle"];
+        string[] darkIds = ["obsidian-jade", "aurora-dark", "rose-pine", "ocean-dark", "sunset-dark", "forest-dark", "morandi-slate", "morandi-charcoal"];
+
+        foreach (var id in lightIds)
+        {
+            Assert.True(ThemeCatalog.IsLight(id), $"期望浅色主题: {id}");
+            Assert.StartsWith("#", ThemeCatalog.BackgroundHex(id));
+        }
+        foreach (var id in darkIds)
+        {
+            Assert.False(ThemeCatalog.IsLight(id), $"期望深色主题: {id}");
+            Assert.StartsWith("#", ThemeCatalog.BackgroundHex(id));
+        }
+    }
 }

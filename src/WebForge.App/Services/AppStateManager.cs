@@ -257,7 +257,7 @@ public sealed class AppStateManager : IDisposable
     {
         mutate(Settings);
         if (_persistSettings) AppSettingsStore.Save(Settings);
-        var isLight = Settings.ThemeId is "morandi-beige" or "morandi-sage";
+        var isLight = ThemeCatalog.IsLight(Settings.ThemeId);
         ThemeUpdatedHandler?.Invoke(Settings.ThemeId, !isLight);
         return Settings;
     }
